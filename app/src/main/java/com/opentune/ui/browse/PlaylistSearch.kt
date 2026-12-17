@@ -29,6 +29,17 @@ internal class PlaylistSearch {
     fun close() { open = false; query = ""; bounds = Rect.Zero }
 }
 
+/**
+ * A song tapped in a search's matches: play the whole list from it, in the list's order, not
+ * just the matches. The matches are [ordered]'s own items, so the song is found by identity
+ * (a song listed twice stays the copy that was tapped). Falls back to [shown] when it isn't found.
+ */
+internal fun <T> playableFrom(ordered: List<T>, shown: List<T>, index: Int): Pair<List<T>, Int> {
+    val tapped = shown.getOrNull(index) ?: return shown to index
+    val at = ordered.indexOfFirst { it === tapped }
+    return if (at >= 0) ordered to at else shown to index
+}
+
 internal fun Modifier.dismissPlaylistSearch(search: PlaylistSearch): Modifier = composed {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current

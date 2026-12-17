@@ -146,17 +146,22 @@ fun DownloadedListScreen(
     val band = com.opentune.ui.components.rememberRubberBand()
     LaunchedEffect(searching, query) { if (searching) listState.scrollToItem(0) }
     val years = com.opentune.ui.browse.rememberReleaseYears(order, rows.map { it.song })
-    val shown = remember(rows, query, order, years.takeIf { order == ListOrder.RELEASE }) {
-        val q = query.trim()
-        val found = if (q.isEmpty()) rows else rows.filter { it.song.title.contains(q, true) || it.song.artist.contains(q, true) }
+    // The whole list in its order; a search narrows [shown] to matches, but a tapped song plays from [ordered].
+    val ordered = remember(rows, order, years.takeIf { order == ListOrder.RELEASE }) {
         when (order) {
-            ListOrder.A_TO_Z -> found.sortedBy { it.song.title.lowercase() }
-            ListOrder.Z_TO_A -> found.sortedByDescending { it.song.title.lowercase() }
-            else -> order.grouped(found, years) { it.song }
+            ListOrder.A_TO_Z -> rows.sortedBy { it.song.title.lowercase() }
+            ListOrder.Z_TO_A -> rows.sortedByDescending { it.song.title.lowercase() }
+            else -> order.grouped(rows, years) { it.song }
         }
     }
-    // What Play, Shuffle and a tap play: the downloaded songs among those shown, in their order.
+    val shown = remember(ordered, query) {
+        val q = query.trim()
+        if (q.isEmpty()) ordered else ordered.filter { it.song.title.contains(q, true) || it.song.artist.contains(q, true) }
+    }
+    // What Play and Shuffle play: the downloaded songs among those shown, in their order.
     val playable = remember(shown) { shown.filter { it.done }.map { it.song } }
+    // What a tap plays: the downloaded songs of the whole list, so a tap on a match carries on past the matches.
+    val playableAll = remember(ordered) { ordered.filter { it.done }.map { it.song } }
 
     // The cover the page is coloured from and shows. Covers are kept on the phone as pages are
     // looked at (LibraryArtwork); with no connection and no kept copy of the list's own, the
@@ -331,7 +336,7 @@ fun DownloadedListScreen(
                             song = song,
                             onClick = {
                                 when {
-                                    r.done -> actions.playAll(playable, playable.indexOfFirst { it.videoId == song.videoId }.coerceAtLeast(0), false, saved.title)
+                                    r.done -> actions.playAll(playableAll, playableAll.indexOfFirst { it.videoId == song.videoId }.coerceAtLeast(0), false, saved.title)
                                     r.entry == null -> Downloads.enqueue(context, song)
                                     r.entry.state == DownloadState.FAILED -> Downloads.retry(context, song.videoId)
                                     else -> Unit

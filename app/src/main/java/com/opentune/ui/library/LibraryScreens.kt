@@ -167,9 +167,9 @@ fun LocalMusicScreen(contentPadding: PaddingValues, actions: SongActions, onBack
     }
     val all = songs.orEmpty()
     val years = com.opentune.ui.browse.rememberReleaseYears(order, all)
-    val shown = remember(all, dated, query, order, years.takeIf { order == com.opentune.ui.browse.ListOrder.RELEASE }) {
-        val q = query.trim()
-        val found = if (q.isEmpty()) all else all.filter { it.title.contains(q, true) || it.artist.contains(q, true) }
+    // The whole list in its order; a search narrows [shown] to matches, but a tapped song plays from [ordered].
+    val ordered = remember(all, dated, order, years.takeIf { order == com.opentune.ui.browse.ListOrder.RELEASE }) {
+        val found = all
         when (order) {
             // The scan's own order: by title, as MediaStore returns them.
             com.opentune.ui.browse.ListOrder.DEFAULT -> found
@@ -181,6 +181,10 @@ fun LocalMusicScreen(contentPadding: PaddingValues, actions: SongActions, onBack
             com.opentune.ui.browse.ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }
             else -> order.grouped(found, years) { it }
         }
+    }
+    val shown = remember(ordered, query) {
+        val q = query.trim()
+        if (q.isEmpty()) ordered else ordered.filter { it.title.contains(q, true) || it.artist.contains(q, true) }
     }
     val selectionRows = remember(shown) { shown.map { it.videoId to it } }
     val coverUrl = heroSong?.thumbnailUrl?.takeIf { it.isNotBlank() }
@@ -298,7 +302,7 @@ fun LocalMusicScreen(contentPadding: PaddingValues, actions: SongActions, onBack
                                         itemsIndexed(shown.take(shownCount), key = { _, s -> s.videoId }) { i, song ->
                                             SongListItem(
                                                 song = song,
-                                                onClick = { actions.playAll(shown, i, false, "On this device") },
+                                                onClick = { val (list, at) = com.opentune.ui.browse.playableFrom(ordered, shown, i); actions.playAll(list, at, false, "On this device") },
                                                 modifier = Modifier.animateItem(),
                                                 isCurrent = song.videoId == actions.currentVideoId,
                                                 isPlaying = actions.isPlaying,

@@ -1720,17 +1720,20 @@ fun LikedScreen(contentPadding: PaddingValues, actions: SongActions, onBack: () 
         if (searching) listState.scrollToItem(0)
     }
     val years = com.opentune.ui.browse.rememberReleaseYears(order, songs)
-    val shown = remember(songs, query, order, years.takeIf { order == com.opentune.ui.browse.ListOrder.RELEASE }) {
-        val q = query.trim()
-        val found = if (q.isEmpty()) songs else songs.filter { it.title.contains(q, true) || it.artist.contains(q, true) }
+    // The whole list in its order; a search narrows [shown] to matches, but a tapped song plays from [ordered].
+    val ordered = remember(songs, order, years.takeIf { order == com.opentune.ui.browse.ListOrder.RELEASE }) {
         when (order) {
-            com.opentune.ui.browse.ListOrder.DEFAULT -> found
+            com.opentune.ui.browse.ListOrder.DEFAULT -> songs
             // Liked is kept newest like first already.
-            com.opentune.ui.browse.ListOrder.RECENT -> found
-            com.opentune.ui.browse.ListOrder.A_TO_Z -> found.sortedBy { it.title.lowercase() }
-            com.opentune.ui.browse.ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }
-            else -> order.grouped(found, years) { it }
+            com.opentune.ui.browse.ListOrder.RECENT -> songs
+            com.opentune.ui.browse.ListOrder.A_TO_Z -> songs.sortedBy { it.title.lowercase() }
+            com.opentune.ui.browse.ListOrder.Z_TO_A -> songs.sortedByDescending { it.title.lowercase() }
+            else -> order.grouped(songs, years) { it }
         }
+    }
+    val shown = remember(ordered, query) {
+        val q = query.trim()
+        if (q.isEmpty()) ordered else ordered.filter { it.title.contains(q, true) || it.artist.contains(q, true) }
     }
     val selectionRows = remember(shown) { shown.map { it.videoId to it } }
 
@@ -1817,7 +1820,7 @@ fun LikedScreen(contentPadding: PaddingValues, actions: SongActions, onBack: () 
                         itemsIndexed(shown.take(shownCount), key = { _, s -> s.videoId }) { i, song ->
                             SongListItem(
                                 song = song,
-                                onClick = { actions.playAll(shown, i, false, "Liked Music") },
+                                onClick = { val (list, at) = com.opentune.ui.browse.playableFrom(ordered, shown, i); actions.playAll(list, at, false, "Liked Music") },
                                 modifier = Modifier.animateItem(),
                                 isCurrent = song.videoId == actions.currentVideoId,
                                 isPlaying = actions.isPlaying,
@@ -2085,8 +2088,9 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
         if (searching) listState.scrollToItem(0)
     }
     val years = com.opentune.ui.browse.rememberReleaseYears(order, songs)
-    val matching = remember(songs, query, order, years.takeIf { order == com.opentune.ui.browse.ListOrder.RELEASE }) {
-        val found = songs.indices.filter { songs[it].title.contains(query.trim(), true) || songs[it].artist.contains(query.trim(), true) }
+    // Positions in the whole list, in its order; a search narrows [matching] to matches, but a tapped song plays from [allOrdered].
+    val allOrdered = remember(songs, order, years.takeIf { order == com.opentune.ui.browse.ListOrder.RELEASE }) {
+        val found = songs.indices.toList()
         when (order) {
             com.opentune.ui.browse.ListOrder.DEFAULT -> found
             // A Spotify list's songs carry when they were added there: newest first by that stamp.
@@ -2098,6 +2102,10 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
             com.opentune.ui.browse.ListOrder.Z_TO_A -> found.sortedByDescending { songs[it].title.lowercase() }
             else -> order.grouped(found, years) { songs[it] }
         }
+    }
+    val matching = remember(allOrdered, songs, query) {
+        val q = query.trim()
+        if (q.isEmpty()) allOrdered else allOrdered.filter { songs[it].title.contains(q, true) || songs[it].artist.contains(q, true) }
     }
     val shown = matching.map(songs::get)
     val online = signedIn && playlist.synced
@@ -2316,7 +2324,10 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                         itemsIndexed(paged, key = { i, _ -> keys[matching[i]] }) { i, song ->
                             SongListItem(
                                 song = song,
-                                onClick = { actions.playAll(shown, i, false, playlist.name) },
+                                onClick = {
+                                    val at = allOrdered.indexOf(matching[i])
+                                    actions.playAll(allOrdered.map(songs::get), at.coerceAtLeast(0), false, playlist.name)
+                                },
                                 modifier = Modifier.animateItem(),
                                 isCurrent = song.videoId == actions.currentVideoId,
                                 isPlaying = actions.isPlaying,

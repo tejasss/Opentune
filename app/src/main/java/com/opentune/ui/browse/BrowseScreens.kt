@@ -1437,17 +1437,20 @@ fun CollectionScreen(
         } ?: pageActions
     }
     val years = rememberReleaseYears(order, loaded?.songs.orEmpty())
-    val shown = remember(loaded, query, order, removed, years.takeIf { order == ListOrder.RELEASE }) {
+    // The whole list in its order; a search narrows [shown] to matches, but a tapped song plays from [ordered].
+    val ordered = remember(loaded, order, removed, years.takeIf { order == ListOrder.RELEASE }) {
         val songs = loaded?.songs.orEmpty().filter { it.videoId !in removed }
-        val q = query.trim()
-        val found = if (q.isEmpty()) songs else songs.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
         when (order) {
-            ListOrder.DEFAULT -> found
-            ListOrder.RECENT -> found.asReversed()
-            ListOrder.A_TO_Z -> found.sortedBy { it.title.lowercase() }
-            ListOrder.Z_TO_A -> found.sortedByDescending { it.title.lowercase() }
-            else -> order.grouped(found, years) { it }
+            ListOrder.DEFAULT -> songs
+            ListOrder.RECENT -> songs.asReversed()
+            ListOrder.A_TO_Z -> songs.sortedBy { it.title.lowercase() }
+            ListOrder.Z_TO_A -> songs.sortedByDescending { it.title.lowercase() }
+            else -> order.grouped(songs, years) { it }
         }
+    }
+    val shown = remember(ordered, query) {
+        val q = query.trim()
+        if (q.isEmpty()) ordered else ordered.filter { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) }
     }
     com.opentune.ui.components.PreloadCandidates("collection:$browseId", shown.take(3))
 
@@ -1611,7 +1614,7 @@ fun CollectionScreen(
                                 itemsIndexed(paged, key = { i, _ -> pagedKeys[i] }) { i, song ->
                                     SongListItem(
                                         song = song,
-                                        onClick = { actions.playAll(shown, i, false, c.title) },
+                                        onClick = { val (list, at) = playableFrom(ordered, shown, i); actions.playAll(list, at, false, c.title) },
                                         isCurrent = song.videoId == actions.currentVideoId,
                                         isPlaying = actions.isPlaying,
                                         leading = if (isAlbum) {
