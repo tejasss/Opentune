@@ -10,6 +10,10 @@ wrote one (`scripts/gen-changelog-notes.sh`), then moves it into that version's 
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-24
+
+- Add songs on playlists from the account's YouTube Music
+
 ## [1.4.0] - 2026-12-24
 
 - Add songs: suggestions, previews and recommended songs
