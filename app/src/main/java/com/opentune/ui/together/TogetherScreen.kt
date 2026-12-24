@@ -523,6 +523,7 @@ private fun PrivacyNote() {
             AppIcons.Lock to "Music, chat and voice messages are encrypted.",
             AppIcons.Podcasts to "Rooms run over public Nostr relays, which only pass messages along and don't keep them.",
             AppIcons.PhoneAndroid to "Each phone plays the music itself.",
+            AppIcons.Groups to "A room lasts as long as someone is in it. When the host leaves, whoever has been in longest takes over.",
         ).forEach { (icon, line) ->
             Row(verticalAlignment = Alignment.Top) {
                 Icon(ImageVector.vectorResource(icon), null, Modifier.padding(top = 1.dp).size(18.dp), tint = scheme.onSurfaceVariant)
@@ -1057,15 +1058,35 @@ private fun CodeCard(r: Together.Room, onInvite: () -> Unit, onCopy: () -> Unit)
             }
         }
         Spacer(Modifier.height(8.dp))
-        // Right beside Invite now, so ending everyone's room asks first; leaving or closing doesn't.
+        // Right beside Invite now, so a host's leaving asks first: whether the room goes on
+        // without them, when there's someone to have it, or ends. A guest's doesn't.
         var confirmEnd by remember { mutableStateOf(false) }
-        if (confirmEnd) {
+        val next = if (r.hosting) com.opentune.data.together.heirs(r.members, r.myId).firstOrNull() else null
+        if (confirmEnd && next != null) {
+            com.opentune.ui.components.FloatingDialog(
+                onDismissRequest = { confirmEnd = false },
+                title = { Text("Leave the room?") },
+                text = {
+                    Column {
+                        Text(com.opentune.i18n.Tr.f("The music plays on, and {0} hosts from here.", next.name))
+                        TextButton(
+                            onClick = { confirmEnd = false; Together.endRoom() },
+                            modifier = Modifier.padding(top = 8.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text("End it for everyone instead") }
+                    }
+                },
+                confirmButton = { com.opentune.ui.components.SheetButton("Leave", onClick = { confirmEnd = false; Together.leave() }) },
+                dismissButton = { com.opentune.ui.components.SheetButton("Stay", onClick = { confirmEnd = false }, closes = true) },
+            )
+        } else if (confirmEnd) {
             com.opentune.ui.components.FloatingDialog(
                 onDismissRequest = { confirmEnd = false },
                 title = { Text("End the room?") },
                 text = { Text("Everyone in it stops listening together.") },
                 confirmButton = {
-                    com.opentune.ui.components.SheetButton("End room", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { confirmEnd = false; Together.leave() })
+                    com.opentune.ui.components.SheetButton("End room", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { confirmEnd = false; Together.endRoom() })
                 },
                 dismissButton = { com.opentune.ui.components.SheetButton("Keep it", onClick = { confirmEnd = false }, closes = true) },
             )
@@ -1078,7 +1099,7 @@ private fun CodeCard(r: Together.Room, onInvite: () -> Unit, onCopy: () -> Unit)
             Text(
                 when {
                     r.phase == Together.Phase.Ended -> "Close"
-                    r.hosting -> "End room"
+                    r.hosting && next == null -> "End room"
                     else -> "Leave room"
                 },
             )

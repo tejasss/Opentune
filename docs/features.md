@@ -152,7 +152,10 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   can add songs from the room with Add songs (search, played lately, likes and
   recommendations), and the queue shows who added each one. Guests can chat,
   and the host can let everyone play, pause, seek and skip. Pausing without control pauses just for you;
-  "Catch up" puts you back in step. Rooms run over public Nostr relays with
+  "Catch up" puts you back in step. When the host leaves, or loses its
+  connection, whoever has been in the room longest hosts from there and the
+  music plays on; the room ends when its last listener leaves, or when the
+  host ends it for everyone. Rooms run over public Nostr relays with
   no account or server: messages are encrypted with a key from the room
   code and sent as ephemeral events that relays don't keep. Invites open
   with an `opentune://together/<code>` link or by typing the code.

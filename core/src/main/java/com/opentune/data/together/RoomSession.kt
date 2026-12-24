@@ -1,6 +1,7 @@
 package com.opentune.data.together
 
 import com.opentune.data.DebugLog as Log
+import com.opentune.data.model.QueueTier
 import com.opentune.data.model.Song
 import com.opentune.data.radio.Radio
 import com.opentune.data.together.Together.ChatLine
@@ -59,6 +60,8 @@ internal interface RoomTransport {
     fun start()
     fun publish(event: NostrEvent): Boolean
     fun close()
+    /** When the relays last said anything at all: the sign that this phone is still online. */
+    val heardAt: Long get() = System.currentTimeMillis()
     /** Reconnects now to the relays it's waiting to try again. */
     fun wake() {}
 }
@@ -78,7 +81,6 @@ private const val TALK_QUIET_MS = 3_000L
 private const val HERE_MS = 10_000L
 /** A guest not heard from for this long has gone: several check-ins, all lost. */
 private const val MEMBER_TIMEOUT_MS = 45_000L
-private const val HOST_TIMEOUT_MS = 25_000L
 private const val MAX_CHAT = 100
 private const val TAG = "Together"
 /**
@@ -101,17 +103,45 @@ private const val LOCAL_MS = 1_500L
 private const val ADDED_MS = 10_000L
 private class Added(val name: String, val at: Long)
 
-private class Member0(val name: String, var lastSeen: Long)
+private class Member0(val name: String, var lastSeen: Long, var heir: Int = Member.CANT_HOST)
+
+/** How long a room waits at each point of changing hands. */
+internal class HandoverTiming(
+    /** A host silent this long is gone, and the first in line takes the room over. */
+    val hostTimeoutMs: Long = 25_000,
+    /** How much longer each place further back in line waits, so the ones ahead go first. */
+    val turnMs: Long = 3_000,
+    /** Someone else saying they host is believed only once our own host has been silent this long. */
+    val acceptMs: Long = 10_000,
+    /** A host online and hosting this long keeps its room when someone takes it over by mistake. */
+    val settledMs: Long = 30_000,
+    /** No word from any relay for this long: it's this phone that's offline, not the host. */
+    val linkQuietMs: Long = 15_000,
+    /** After a change of host, the longest to play on as we were while measuring its clock. */
+    val clockMs: Long = 3_000,
+)
+/** A gap this long between checks means the phone was asleep, so silence before it says nothing. */
+private const val ASLEEP_MS = 5_000L
+/** How often the longer queue goes out again unasked, for whoever missed it. */
+private const val QUEUE_MS = 60_000L
 
 /**
  * One phone's part in one room. The player, the relays, where the room's
  * state is published and the scope it runs in all come from outside, so
  * a host and a guest can be run against each other in a test.
+ *
+ * The room outlives its host. Every phone has the song, the spot and the
+ * queue, so when the host leaves it names the next in line ([heirs]), who
+ * carries on from their own player ([promote]). When the host vanishes
+ * instead, the first in line takes over after [HandoverTiming.hostTimeoutMs]
+ * of silence, the next a little later, and so on. Two phones can end up
+ * hosting at once (one was out of reach for a while); they settle it the
+ * same way on every phone ([outranks]) and one steps down ([stepDown]).
  */
 internal class RoomSession(
     val code: RoomCode,
     val myName: String,
-    val hosting: Boolean,
+    hosting: Boolean,
     private val player: RoomPlayer,
     private val pool: RoomTransport,
     private val state: MutableStateFlow<Room?>,
@@ -124,7 +154,12 @@ internal class RoomSession(
     private val memberTimeoutMs: Long = MEMBER_TIMEOUT_MS,
     /** Told the next songs in the room each time they're sent or arrive, with who added each (see [Track.by]). */
     private val onQueue: (List<Track>) -> Unit = {},
+    private val timing: HandoverTiming = HandoverTiming(),
 ) {
+    /** Changes when the room is handed to this phone, or taken from it. */
+    var hosting = hosting
+        private set
+
     private val key = Schnorr.newPrivateKey()
     private val me = Schnorr.publicKey(key).toHex()
     /**
@@ -139,13 +174,27 @@ internal class RoomSession(
     private val requests = linkedMapOf<String, Member0>()
     private val outbox = Channel<Msg>(Channel.BUFFERED)
     private val jobs = mutableListOf<Job>()
+    /** What this phone does as the host, or as a guest; ended when it changes from one to the other. */
+    private val roleJobs = mutableListOf<Job>()
     private val members = linkedMapOf<String, Member0>()
     /**
      * For the host: guests dropped for not being heard from, by name. They
      * still hold the room key, so when they turn up again they're simply
      * back, without knocking and waiting again.
      */
-    private val dropped = linkedMapOf<String, String>()
+    private val dropped = linkedMapOf<String, Member0>()
+
+    // who hosts
+    /** See [Msg.State.term] and [Msg.State.rank]: this phone's own while hosting, its host's otherwise. */
+    private var term = 0
+    private var rank = 0
+    private var hostingSince = System.currentTimeMillis()
+    /** When this host last kept its room from each other one: not twice in a row, so two never go on overruling each other. */
+    private val overruled = mutableMapOf<String, Long>()
+    /** Since when this phone has been online without a break. */
+    private var onlineSince = System.currentTimeMillis()
+    private var online = true
+    private var checkedAt = System.currentTimeMillis()
 
     // host
     private var seq = 0L
@@ -154,11 +203,23 @@ internal class RoomSession(
     private var lastSentLocal = 0L
     /** Who added what to the queue, by song, and when. */
     private val addedBy = mutableMapOf<String, Added>()
+    private var queueSent = Msg.Queue()
+    private var queueSentAt = 0L
 
     // guest
     private var hostKey: String? = null
     private var last: Msg.State? = null
     private var lastAt = 0L
+    /** The highest [Msg.State.seq] from the host there is now; -1 until it has said something. */
+    private var lastSeq = -1L
+    private var queueKept: Msg.Queue? = null
+    /** People who said goodbye since the host last listed who's in. */
+    private val gone = mutableSetOf<String>()
+    private var greeted = false
+    private var lastHere = 0L
+    private var pingJob: Job? = null
+    // With a new host, play on as we were until its clock is known.
+    private var quietUntil = 0L
     private var offset = 0L
     private var bestRtt = Long.MAX_VALUE
     private var settleUntil = 0L
@@ -206,18 +267,51 @@ internal class RoomSession(
                 if (!pool.publish(event)) Log.w(TAG, "no relay connected for ${m::class.simpleName}")
             }
         }
-        if (hosting) startHost() else startGuest()
+        if (hosting) {
+            addChat(ChatLine("", "Room open. Share the code so friends can join.", system = true))
+            startHost()
+        } else {
+            update { it.copy(phase = Phase.Connecting) }
+            startGuest()
+        }
     }
 
-    fun stop(saying: Boolean) {
-        if (saying) send(if (hosting) Msg.End else Msg.Bye)
+    /**
+     * Leaves the room, [saying] so. A host's room goes on without it, handed
+     * to the next in line, unless it's to [end] or there's no one to have it.
+     */
+    fun stop(saying: Boolean, end: Boolean = false) {
+        if (saying) {
+            val heir = if (hosting && !end) successor() else null
+            send(if (heir != null) Msg.Handover(heir, term + 1) else if (hosting) Msg.End else Msg.Bye)
+        }
         setRate(1f)
         main.launch {
             delay(600) // let the goodbye go out
             outbox.close()
             pool.close()
         }
-        jobs.forEach { it.cancel() }
+        (jobs + roleJobs).forEach { it.cancel() }
+        pingJob?.cancel()
+    }
+
+    /** Ends what this phone was doing as host or guest, before it becomes the other. */
+    private fun endRole() {
+        roleJobs.forEach { it.cancel() }
+        roleJobs.clear()
+        pingJob?.cancel()
+        pingJob = null
+        setRate(1f)
+        localUntil = 0
+    }
+
+    /** Notes whether this phone is online, on each check it makes of the room. */
+    private fun checkOnline(now: Long) {
+        val asleep = now - checkedAt > ASLEEP_MS
+        checkedAt = now
+        val was = online
+        online = now - pool.heardAt < timing.linkQuietMs
+        if (asleep || !online || !was) onlineSince = now
     }
 
     private fun send(m: Msg) {
@@ -241,9 +335,8 @@ internal class RoomSession(
 
     private fun startHost() {
         update { it.copy(hostName = myName, members = memberList(), askToJoin = askToJoin, phase = if (pool.connected.value > 0) Phase.Live else Phase.Connecting) }
-        addChat(ChatLine("", "Room open. Share the code so friends can join.", system = true))
         val p = player
-        jobs += main.launch {
+        roleJobs += main.launch {
             combine(
                 p.currentSong.map { it?.videoId }.distinctUntilChanged(),
                 p.playWhenReady,
@@ -253,14 +346,17 @@ internal class RoomSession(
             ) { a, b, c, d, e -> listOf(a, b, c, d, e) }.collectLatest {
                 delay(40) // one message for a burst of changes
                 sendState()
+                sendQueue()
             }
         }
         // A seek goes out at once rather than waiting for the check below.
-        jobs += main.launch { p.seeks.collect { sendState() } }
-        jobs += main.launch {
+        roleJobs += main.launch { p.seeks.collect { sendState() } }
+        roleJobs += main.launch {
             while (isActive) {
                 delay(500)
                 val now = System.currentTimeMillis()
+                checkOnline(now)
+                if (now - queueSentAt > QUEUE_MS) sendQueue(again = true)
                 val sent = lastSent
                 val pos = p.currentPositionMs()
                 // A seek shows up as the position jumping from where it should be.
@@ -270,7 +366,7 @@ internal class RoomSession(
                 if (requests.values.removeAll { now - it.lastSeen > REQUEST_TIMEOUT_MS }) update { it.copy(requests = requestList()) }
                 val gone = members.filterValues { now - it.lastSeen > memberTimeoutMs }
                 if (gone.isNotEmpty()) {
-                    gone.forEach { (id, m) -> members.remove(id); dropped[id] = m.name }
+                    gone.forEach { (id, m) -> members.remove(id); dropped[id] = m }
                     while (dropped.size > 50) dropped.remove(dropped.keys.first())
                     gone.values.forEach { addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} left", it.name), system = true)) }
                     update { it.copy(members = memberList()) }
@@ -279,7 +375,7 @@ internal class RoomSession(
         }
     }
 
-    private fun memberList() = listOf(Member(me, myName, host = true)) + members.map { (id, m) -> Member(id, m.name) }
+    private fun memberList() = listOf(Member(me, myName, host = true)) + members.map { (id, m) -> Member(id, m.name, heir = m.heir) }
     private fun requestList() = requests.map { (id, m) -> Member(id, m.name) }
 
     /** Hands [id] the room key, sealed so only their phone can open it. */
@@ -288,30 +384,39 @@ internal class RoomSession(
         send(Msg.Admit(id, wrapped, epoch, myName))
     }
 
-    private fun letIn(id: String, name: String, now: Long) {
+    /** Who has the room next: the first in line this phone has heard from lately, or failing that, the first. */
+    private fun successor(): String? {
+        val line = heirs(memberList(), me)
+        val now = System.currentTimeMillis()
+        return (line.firstOrNull { now - members.getValue(it.id).lastSeen < hereMs * 5 / 2 } ?: line.firstOrNull())?.id
+    }
+
+    private fun letIn(id: String, name: String, heir: Int, now: Long) {
         requests.remove(id)
-        members[id] = Member0(name, now)
+        members[id] = Member0(name, now, heir)
         admit(id)
         addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} joined", name), system = true))
         update { it.copy(members = memberList(), requests = requestList()) }
         sendState()
+        sendQueue(again = true)
     }
 
     /** [id], dropped for silence, turned up again: back in, with the key and the state. */
-    private fun rejoin(id: String, name: String, now: Long) {
+    private fun rejoin(id: String, name: String, heir: Int, now: Long) {
         dropped.remove(id)
         requests.remove(id)
-        members[id] = Member0(name, now)
+        members[id] = Member0(name, now, heir)
         admit(id)
         addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} is back", name), system = true))
         update { it.copy(members = memberList(), requests = requestList()) }
         sendState()
+        sendQueue(again = true)
     }
 
     fun approve(id: String) {
         if (!hosting) return
         val r = requests[id] ?: return
-        letIn(id, r.name, System.currentTimeMillis())
+        letIn(id, r.name, r.heir, System.currentTimeMillis())
     }
 
     fun reject(id: String) {
@@ -342,7 +447,7 @@ internal class RoomSession(
         askToJoin = on
         update { it.copy(askToJoin = on) }
         // Nobody needs to wait any more: everyone knocking comes in.
-        if (!on) requests.entries.toList().forEach { (id, r) -> letIn(id, r.name, System.currentTimeMillis()) }
+        if (!on) requests.entries.toList().forEach { (id, r) -> letIn(id, r.name, r.heir, System.currentTimeMillis()) }
     }
 
     private fun added(track: Track, name: String) {
@@ -365,7 +470,7 @@ internal class RoomSession(
         forgetAdded()
         val song = p.currentSong.value
         val track = song?.let(::shared)
-        val upcoming = p.upNext.value.take(10).mapNotNull { i -> p.queue.value.getOrNull(i)?.let(::shared) }
+        val upcoming = p.upNext.value.take(NEXT_MAX).mapNotNull { i -> p.queue.value.getOrNull(i)?.let(::shared) }
         val s = Msg.State(
             seq = ++seq,
             host = myName,
@@ -377,6 +482,9 @@ internal class RoomSession(
             next = upcoming,
             members = memberList(),
             open = open,
+            term = term,
+            rank = rank,
+            ask = askToJoin,
         )
         lastSent = s
         lastSentLocal = System.currentTimeMillis()
@@ -385,14 +493,72 @@ internal class RoomSession(
         send(s)
     }
 
+    /** Sends the longer queue when there's more of it than the state carries, and it changed or it's to go [again]. */
+    private fun sendQueue(again: Boolean = false) {
+        val p = player
+        val items = p.upNext.value.take(QUEUE_MAX).mapNotNull { i -> p.queue.value.getOrNull(i)?.let(::shared) }
+        // Down to what the state carries, it goes out once more, so nobody keeps a longer one from before.
+        val q = if (items.size < NEXT_MAX) Msg.Queue() else Msg.Queue(p.currentSong.value?.videoId, items)
+        if (q == queueSent && (!again || q.items.isEmpty())) return
+        queueSent = q
+        queueSentAt = System.currentTimeMillis()
+        send(q)
+    }
+
+    /**
+     * Another phone says it hosts this room. Behind us, it will hear that
+     * and step down. Ahead of us, either we were out of reach and the room
+     * moved on, so we follow; or we've been here all along and it's the one
+     * that missed us, so we go one better and keep the room.
+     */
+    private fun rival(from: String, s: Msg.State) {
+        if (!outranks(s.term, s.rank, from, term, rank, me)) return
+        val now = System.currentTimeMillis()
+        val settled = now - maxOf(hostingSince, onlineSince) > timing.settledMs &&
+            members.any { (id, m) -> id != from && now - m.lastSeen < memberTimeoutMs }
+        if (settled && now - (overruled[from] ?: 0) > timing.settledMs) {
+            overruled[from] = now
+            term = s.term + 1
+            rank = 0
+            sendState()
+        } else stepDown(from, s)
+    }
+
+    /** Gives the room up to [to], who is hosting it as [s] says, and joins the guests. */
+    private fun stepDown(to: String, s: Msg.State) {
+        // For anyone still following this phone.
+        send(Msg.Handover(to, s.term))
+        endRole()
+        hosting = false
+        requests.clear()
+        members.clear()
+        dropped.clear()
+        last = null
+        greeted = true
+        update { it.copy(hosting = false, requests = emptyList()) }
+        followHost(to, s.host, s.term, s.rank)
+        startGuest()
+        guestHandle(to, s)
+        tell(com.opentune.i18n.Tr.f("{0} took over the room while you were out of reach", s.host))
+    }
+
+    /** Something everyone should notice: said in a notice, and kept in the chat. */
+    private fun tell(text: String) {
+        notice(text)
+        addChat(ChatLine("", text, system = true))
+    }
+
     private fun hostHandle(from: String, msg: Msg) {
         val now = System.currentTimeMillis()
         val p = player
+        if (msg is Msg.State) return rival(from, msg)
+        // Only a host sends these; one that hasn't seen yet that it isn't.
+        if (msg is Msg.Queue || msg is Msg.Handover) return
         // Inside the room, only people let in are listened to. Someone dropped
         // for silence who still talks in the room never really left.
         if (!Msg.inLobby(msg) && from !in members) {
-            val name = dropped[from] ?: return
-            rejoin(from, name, now)
+            val m = dropped[from] ?: return
+            rejoin(from, m.name, m.heir, now)
         }
         // Anything a guest sends shows it's still here, not just its check-ins.
         members[from]?.lastSeen = now
@@ -402,13 +568,13 @@ internal class RoomSession(
                 val member = members[from]
                 when {
                     // In already, and knocking again: it missed the key or the state.
-                    member != null -> { member.lastSeen = now; admit(from); sendState() }
-                    from in dropped -> rejoin(from, name, now)
-                    !askToJoin -> letIn(from, name, now)
+                    member != null -> { member.lastSeen = now; member.heir = msg.heir; admit(from); sendState() }
+                    from in dropped -> rejoin(from, name, msg.heir, now)
+                    !askToJoin -> letIn(from, name, msg.heir, now)
                     else -> {
                         val known = requests[from]
                         if (known == null) {
-                            requests[from] = Member0(name, now)
+                            requests[from] = Member0(name, now, msg.heir)
                             update { it.copy(requests = requestList()) }
                             notice(com.opentune.i18n.Tr.f("{0} wants to join", name))
                         } else known.lastSeen = now
@@ -416,7 +582,7 @@ internal class RoomSession(
                     }
                 }
             }
-            is Msg.Here -> members[from]?.lastSeen = now
+            is Msg.Here -> members[from]?.let { it.lastSeen = now; it.heir = msg.heir }
             // A goodbye is signed by whoever leaves, so it can't be faked for someone else.
             Msg.Bye -> if (requests.remove(from) != null) update { it.copy(requests = requestList()) } else members.remove(from)?.let { m ->
                 addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} left", m.name), system = true))
@@ -469,26 +635,48 @@ internal class RoomSession(
     // ---------------- guest ----------------
 
     private fun startGuest() {
-        update { it.copy(phase = Phase.Connecting) }
-        jobs += main.launch {
+        roleJobs += main.launch {
             // Knock until the host lists this phone among the members, then
             // check in now and then. Hearing from the host isn't enough: the
             // host's state can arrive before the host has heard our hello.
             // Knocking starts again whenever the host's list leaves this phone
             // out (it stopped hearing us) or the host goes quiet.
-            var lastHere = 0L
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val listed = roomKey != null && last?.members?.any { it.id == me } == true
                 val lost = state.value?.phase == Phase.LostHost
                 if (pool.connected.value > 0) {
-                    if (!listed || lost) send(Msg.Hello(myName))
-                    else if (now - lastHere >= hereMs) { send(Msg.Here(myName)); lastHere = now }
+                    if (!listed || lost) send(Msg.Hello(myName, heir()))
+                    else if (now - lastHere >= hereMs) checkIn()
                 }
                 delay(minOf(2_000L, hereMs))
             }
         }
-        jobs += main.launch {
+        measureClock()
+        roleJobs += main.launch {
+            while (isActive) {
+                delay(SYNC_TICK_MS)
+                val r = state.value ?: continue
+                val now = System.currentTimeMillis()
+                checkOnline(now)
+                if (myTurn(now)) {
+                    promote(term + 1, com.opentune.i18n.Tr.f("Lost touch with {0}. You're hosting now", r.hostName ?: com.opentune.i18n.Tr.t("the host")), left = false)
+                    return@launch
+                }
+                if (r.phase == Phase.Live && now - lastAt > timing.hostTimeoutMs) {
+                    update { it.copy(phase = Phase.LostHost) }
+                    notice("Lost touch with the host")
+                    setRate(1f)
+                }
+                if (r.phase == Phase.Live && lastSeq >= 0) last?.let { follow(it, fresh = false) }
+            }
+        }
+    }
+
+    /** Works out how far the host's clock is from ours, now and then again; started over for a new host. */
+    private fun measureClock() {
+        pingJob?.cancel()
+        pingJob = main.launch {
             while (isActive && hostKey == null) delay(100)
             // A quick burst first, keeping the fastest round trip, so the
             // clock gap is known well within a second or two of joining.
@@ -501,18 +689,93 @@ internal class RoomSession(
                 send(Msg.Ping(System.currentTimeMillis()))
             }
         }
-        jobs += main.launch {
-            while (isActive) {
-                delay(SYNC_TICK_MS)
-                val r = state.value ?: continue
-                if (r.phase == Phase.Live && System.currentTimeMillis() - lastAt > HOST_TIMEOUT_MS) {
-                    update { it.copy(phase = Phase.LostHost) }
-                    notice("Lost touch with the host")
-                    setRate(1f)
-                }
-                if (r.phase == Phase.Live) last?.let { follow(it, fresh = false) }
-            }
+    }
+
+    private fun heir() = if (holding) Member.HOST_LAST else Member.CAN_HOST
+
+    private fun checkIn() {
+        send(Msg.Here(myName, heir()))
+        lastHere = System.currentTimeMillis()
+    }
+
+    /** This phone's place in line for the room, 0 the first. */
+    private fun place(): Int {
+        val line = heirs(last?.members.orEmpty(), hostKey).filter { it.id !in gone }
+        return line.indexOfFirst { it.id == me }.let { if (it < 0) line.size else it }
+    }
+
+    /**
+     * Whether the host is gone and the room is this phone's to take. Silence
+     * counts only while this phone was online to hear it: coming out of a
+     * tunnel, it's this phone that went missing, not the host.
+     */
+    private fun myTurn(now: Long): Boolean {
+        if (roomKey == null || last == null) return false
+        val silent = now - maxOf(lastAt, onlineSince)
+        return silent > timing.hostTimeoutMs && silent > timing.hostTimeoutMs + place() * timing.turnMs
+    }
+
+    /**
+     * Takes the room over: what this phone is playing is what the room plays
+     * from here on, so nothing stops or jumps, here or on the phones following.
+     */
+    private fun promote(newTerm: Int, telling: String, left: Boolean) {
+        val s = last ?: return
+        val now = System.currentTimeMillis()
+        val before = hostKey
+        val beforeName = state.value?.hostName ?: s.host
+        val place = place()
+        endRole()
+        hosting = true
+        hostKey = null
+        term = newTerm
+        rank = place
+        hostingSince = now
+        overruled.clear()
+        seq = maxOf(seq, s.seq)
+        lastSent = null
+        open = s.open
+        askToJoin = s.ask
+        requests.clear()
+        dropped.clear()
+        members.clear()
+        s.members.filter { it.id != me && it.id != before && it.id !in gone }.forEach { members[it.id] = Member0(it.name, now, it.heir) }
+        // A host that only lost its connection comes back as a guest, without knocking.
+        if (!left && before != null) dropped[before] = Member0(beforeName, now, Member.CAN_HOST)
+        (listOfNotNull(s.track) + queueKept?.items.orEmpty() + s.next).forEach { t -> t.by?.let { added(t, it) } }
+        if (holding) {
+            // Paused for themselves, and there was no one else: the room waits where it had got to.
+            holding = false
+            if (s.track != null && s.track.id == player.currentSong.value?.videoId) player.seekTo(targetPosition(s, now, offset))
         }
+        upcomingAfter(player.currentSong.value?.videoId, s, queueKept)?.let { next ->
+            // What people added stays ahead of the rest, and new songs go after it.
+            player.replaceUpcoming(next.map { t -> t.toSong().let { if (t.by != null) it.copy(queueTier = QueueTier.USER) else it } })
+        }
+        queueKept = null
+        queueSent = Msg.Queue()
+        update { it.copy(hosting = true, holding = false, open = open, requests = emptyList()) }
+        startHost()
+        tell(telling)
+        sendState()
+    }
+
+    /** Follows [id] as the host from now on. Its song and spot are the room's, so this phone plays on meanwhile. */
+    private fun followHost(id: String, name: String, newTerm: Int, newRank: Int) {
+        val now = System.currentTimeMillis()
+        hostKey = id
+        term = newTerm
+        rank = newRank
+        lastSeq = -1
+        lastAt = now
+        // Its clock isn't the last host's: no correcting until it's measured.
+        offset = 0
+        bestRtt = Long.MAX_VALUE
+        quietUntil = now + timing.clockMs
+        setRate(1f)
+        update { it.copy(hostName = name) }
+        measureClock()
+        checkIn()
     }
 
     private fun guestHandle(from: String, msg: Msg) {
@@ -522,8 +785,12 @@ internal class RoomSession(
                 hostKey = from
                 update { it.copy(phase = Phase.Waiting, hostName = msg.host) }
             }
-            is Msg.Admit -> if (msg.to == me && (hostKey == null || from == hostKey) && msg.epoch >= epoch) {
+            // Out of reach while the room changed hands and its key, the answer to
+            // knocking comes from someone who isn't our host, but was in the room with us.
+            is Msg.Admit -> if (msg.to == me && msg.epoch >= epoch && (hostKey == null || from == hostKey ||
+                    now - lastAt > timing.acceptMs && last?.members?.any { it.id == from } == true)) {
                 val k = runCatching { RoomKey.unwrap(msg.key, key, from.hexToBytes(), code.tag) }.getOrNull() ?: return
+                if (hostKey != null && from != hostKey) followHost(from, msg.host, term, rank)
                 hostKey = from
                 roomKey = k
                 epoch = msg.epoch
@@ -536,12 +803,23 @@ internal class RoomSession(
             }
             is Msg.State -> {
                 if (hostKey == null) hostKey = from
-                if (from != hostKey) return
-                if ((last?.seq ?: -1) >= msg.seq) return
-                val first = last == null
-                val before = last?.members?.map { it.id }?.toSet()
+                if (from != hostKey) {
+                    // Someone else hosting: only once ours has gone quiet, so nobody can take the room from under it.
+                    if (now - lastAt < timing.acceptMs || !outranks(msg.term, msg.rank, from, term, rank, hostKey!!)) return
+                    val was = state.value?.hostName ?: com.opentune.i18n.Tr.t("the host")
+                    followHost(from, msg.host, msg.term, msg.rank)
+                    tell(com.opentune.i18n.Tr.f("Lost touch with {0}. {1} is hosting now", was, msg.host))
+                }
+                if (lastSeq >= msg.seq) return
+                val first = !greeted
+                greeted = true
+                val before = last?.members
                 last = msg
+                lastSeq = msg.seq
                 lastAt = now
+                term = msg.term
+                rank = msg.rank
+                gone.clear()
                 update {
                     it.copy(
                         phase = Phase.Live, hostName = msg.host, members = withMe(msg.members), open = msg.open,
@@ -552,12 +830,26 @@ internal class RoomSession(
                 if (first) addChat(ChatLine("", com.opentune.i18n.Tr.f("You joined {0}'s room", msg.host), system = true))
                 else if (before != null) {
                     // Comings and goings, from the host's list of who's in.
-                    msg.members.filter { it.id !in before && it.id != me }.forEach { addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} joined", it.name), system = true)) }
-                    val now2 = msg.members.map { it.id }.toSet()
-                    state.value?.members?.filter { it.id in before && it.id !in now2 && it.id != me }?.forEach { addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} left", it.name), system = true)) }
+                    val old = before.mapTo(HashSet()) { it.id }
+                    val new = msg.members.mapTo(HashSet()) { it.id }
+                    msg.members.filter { it.id !in old && it.id != me }.forEach { addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} joined", it.name), system = true)) }
+                    before.filter { it.id !in new && it.id != me }.forEach { addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} left", it.name), system = true)) }
                 }
                 follow(msg, fresh = true)
             }
+            is Msg.Queue -> if (from == hostKey) queueKept = msg
+            is Msg.Handover -> if (from == hostKey) {
+                val was = state.value?.hostName ?: com.opentune.i18n.Tr.t("The host")
+                gone += from
+                if (msg.to == me) promote(msg.term, com.opentune.i18n.Tr.f("{0} left. You're hosting now", was), left = true)
+                else {
+                    val name = last?.members?.firstOrNull { it.id == msg.to }?.name ?: com.opentune.i18n.Tr.t("Someone")
+                    followHost(msg.to, name, msg.term, 0)
+                    tell(com.opentune.i18n.Tr.f("{0} is hosting now", name))
+                }
+            }
+            // Only someone still here can be in line for the room.
+            Msg.Bye -> gone += from
             Msg.End -> if (from == hostKey) {
                 update { it.copy(phase = Phase.Ended, endedReason = com.opentune.i18n.Tr.f("{0} ended the room", it.hostName ?: com.opentune.i18n.Tr.t("The host"))) }
                 stop(saying = false)
@@ -567,6 +859,7 @@ internal class RoomSession(
                 if (rtt in 0..10_000 && rtt <= bestRtt + 50) {
                     bestRtt = minOf(bestRtt, rtt)
                     offset = clockOffset(msg.c, msg.h, now)
+                    quietUntil = 0
                 }
             }
             is Msg.Chat -> addChat(ChatLine(nameOf(from), msg.text.take(300), fromId = from))
@@ -589,6 +882,7 @@ internal class RoomSession(
         val p = player
         if (!p.connected.value) return
         val now = System.currentTimeMillis()
+        if (now < quietUntil) return
         if (now < localUntil) {
             // Our own button got here first; wait for the host to agree.
             if (agrees(s, now)) localUntil = 0 else return
@@ -681,6 +975,7 @@ internal class RoomSession(
                 // Without control, play/pause is just for you; the room plays on.
                 holding = !holding
                 update { it.copy(holding = holding) }
+                checkIn() // it changes who has the room next
                 if (holding) {
                     player.pause()
                     notice("Paused for you. The room keeps playing.")

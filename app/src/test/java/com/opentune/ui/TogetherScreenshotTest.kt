@@ -65,6 +65,16 @@ class TogetherScreenshotTest {
         File(File("build/screenshots").apply { mkdirs() }, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    /** Draws the window on top, which a sheet or a dialog has to itself. */
+    private fun saveTop(name: String) {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<*>
+        val view = views.last() as android.view.View
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(android.graphics.Canvas(bitmap))
+        File("build/screenshots/$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     @Test fun start() = shoot("together-start") { StartRoom(code = null, onBack = {}) }
 
     /** Join a room: the code, Paste, and Join as the one main button. */
@@ -159,13 +169,30 @@ class TogetherScreenshotTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         compose.onNodeWithText("Search for songs").assertExists()
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        @Suppress("UNCHECKED_CAST")
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<android.view.View>
-        val view = views.last()
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(android.graphics.Canvas(bitmap))
-        File("build/screenshots/together-room-add.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        saveTop("together-room-add")
+    }
+
+    /** A host with someone to take over leaves the room to them; ending it for everyone is a second choice. */
+    @Test fun theHostLeavingSaysWhoTakesOver() {
+        val room = queued.copy(hosting = true, myName = "Asha", myId = "a", members = queued.members.map { it.copy(heir = Member.CAN_HOST) })
+        shoot("together-room-leave") { RoomView(room, onBack = {}) }
+        compose.onNodeWithText("End room").assertDoesNotExist()
+        compose.onNodeWithText("Leave room").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("The music plays on, and Ravi hosts from here.").assertExists()
+        compose.onNodeWithText("End it for everyone instead").assertExists()
+        saveTop("together-room-leave")
+    }
+
+    /** With no one able to take over, leaving is ending. */
+    @Test fun aHostAloneEndsTheRoom() {
+        val room = queued.copy(hosting = true, myName = "Asha", myId = "a", members = queued.members.take(1))
+        shoot("together-room-alone") { RoomView(room, onBack = {}) }
+        compose.onNodeWithText("End room").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("End the room?").assertExists()
     }
 
     /** Nothing can be sent before the host lets a guest in, so there's no button for it. */

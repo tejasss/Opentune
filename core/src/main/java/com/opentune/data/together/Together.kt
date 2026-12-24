@@ -31,6 +31,9 @@ import kotlinx.serialization.json.put
  * travels. Guests follow the host's state, correcting when they drift more
  * than a second, and can add songs to the host's queue. When the host lets
  * them, they can also play, pause, seek and skip for everyone.
+ *
+ * The room lasts as long as someone is in it: when the host leaves or can't be
+ * reached, whoever has been in it longest hosts from there (see [RoomSession]).
  */
 object Together {
     const val KIND = 21420
@@ -300,11 +303,17 @@ object Together {
             onQueue = { q -> _room.update { r -> if (r?.code == code) r.copy(queue = q) else r } }).also { it.start() }
     }
 
-    fun leave() {
+    /** Leaves the room. A room this phone hosts goes on with someone else hosting, if there's anyone. */
+    fun leave() = stop(end = false)
+
+    /** Ends the room this phone hosts, for everyone in it. */
+    fun endRoom() = stop(end = true)
+
+    private fun stop(end: Boolean) {
         endCall()
         stopVoice()
         voicePlayer?.stop()
-        session?.stop(saying = true)
+        session?.stop(saying = true, end = end)
         session = null
         _room.value = null
     }

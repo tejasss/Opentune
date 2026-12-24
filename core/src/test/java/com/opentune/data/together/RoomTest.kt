@@ -24,7 +24,8 @@ class RoomTest {
             next = listOfNotNull(Track.of(song.copy(videoId = "abcdefghijk", title = "Next"))),
             members = listOf(Member("aa", "Asha", host = true), Member("bb", "Ravi")), open = true,
         )
-        listOf(state, Msg.Hello("Ravi"), Msg.Here("Ravi"), Msg.Bye, Msg.End, Msg.Ping(5), Msg.Pong(5, 9, "bb"), Msg.Ask("seek", 30_000), Msg.Chat("hi"))
+        listOf(state, Msg.Hello("Ravi"), Msg.Here("Ravi"), Msg.Bye, Msg.End, Msg.Ping(5), Msg.Pong(5, 9, "bb"), Msg.Ask("seek", 30_000), Msg.Chat("hi"),
+            state.copy(term = 3, rank = 1, ask = false), Msg.Handover("bb", 4), Msg.Queue("dQw4w9WgXcQ", state.next), Msg.Here("Ravi", Member.HOST_LAST))
             .forEach { assertEquals(it, Msg.decode(Msg.encode(it))) }
         assertTrue(Msg.encode(Msg.Bye).contains("\"t\":\"bye\""))
         assertNull(Msg.decode("""{"t":"something-new"}"""))
