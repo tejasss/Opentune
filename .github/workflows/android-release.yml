@@ -1,7 +1,7 @@
 # A quick, phone-only release: the universal APK, signed with your own key, without TDLib.
-# Automatic, the same way TejasCoditas/Aura-Music's android.yml is: every push to main is
-# scanned for a release keyword (feat/fix/... - see scripts/next-version.sh) and, when one is
-# found, the next semver version is computed from it and released. No one bumps versionCode or
+# Automatic: every push to main is scanned for a release keyword (feat/fix/... - see
+# scripts/next-version.sh) in any commit since the latest v* tag, not only the newest, and, when
+# one is found, the next semver version is computed from it and released. No one bumps versionCode or
 # versionName in app/build.gradle.kts by hand for this; this workflow bumps and commits them
 # itself, as part of the release.
 #
