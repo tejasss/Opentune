@@ -312,6 +312,7 @@ fun AppRoot(vm: PlayerViewModel) {
             playNext = vm::playNext,
             addToQueue = vm::addToQueue,
             smartShuffle = { songs, source -> vm.smartShuffle(songs, source) },
+            smartPlay = { songs, index, source -> vm.smartShuffle(songs, source, first = index) },
             playSong = { song, source -> vm.play(song, source) },
         )
     }

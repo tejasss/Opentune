@@ -364,9 +364,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val remote = remotePick { if (shuffle) Connect.playOnRemote(songs.shuffled(), 0) else Connect.playOnRemote(songs, startIndex) }
         if (!remote) player.playAll(songs, startIndex, shuffle, source, fromList = fromList)
     }
-    /** Shuffles [songs] with similar songs mixed in; in a room, the first song is only suggested, as with shuffle. */
-    fun smartShuffle(songs: List<Song>, source: String? = null) {
-        if (!toRoom(songs.firstOrNull()) && !remotePick { Connect.playOnRemote(songs.shuffled(), 0) }) player.playAll(songs, 0, shuffle = true, source = source, smart = true)
+    /**
+     * Shuffles [songs] with similar songs mixed in; in a room, the first song is only suggested, as with shuffle.
+     * With [first], the song at that place plays first and the rest are shuffled after it.
+     */
+    fun smartShuffle(songs: List<Song>, source: String? = null, first: Int? = null) {
+        val picked = first?.takeIf { it in songs.indices }
+        if (toRoom(songs.getOrNull(picked ?: 0))) return
+        val remote = remotePick { Connect.playOnRemote(if (picked == null) songs.shuffled() else listOf(songs[picked]) + (songs - songs[picked]).shuffled(), 0) }
+        if (!remote) player.playAll(songs, picked ?: 0, shuffle = true, source = source, smart = true, pickedFirst = picked != null)
     }
     fun playNext(song: Song) { if (!toRoom(song) && !remotePick { Connect.playNextOnRemote(listOf(song)) }) player.playNext(song) }
     fun addToQueue(song: Song) { if (!toRoom(song) && !remotePick { Connect.addToQueueOnRemote(listOf(song)) }) player.addToQueue(song) }

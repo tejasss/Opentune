@@ -50,6 +50,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.opentune.ui.browse.playlistSearchResults
+import com.opentune.ui.browse.playPlaylist
 import com.opentune.ui.browse.coverWash
 import com.opentune.ui.browse.dismissPlaylistSearch
 import com.opentune.ui.theme.Icon
@@ -2294,7 +2295,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                                         enabled = shown.isNotEmpty(),
                                         saved = false,
                                         onPlay = { actions.playAll(shown, 0, false, playlist.name) },
-                                        onShuffle = { actions.playAll(shown, 0, true, playlist.name) },
+                                        onShuffle = { actions.playPlaylist(shown, 0, true, playlist.name) },
                                         onSmartShuffle = { actions.smartShuffle(shown, playlist.name) },
                                         showPause = actions.queueSource == playlist.name && actions.currentVideoId != null && actions.isSounding,
                                         onToggle = if (actions.queueSource == playlist.name && actions.currentVideoId != null) actions.togglePlayPause else null,
@@ -2326,7 +2327,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                                 song = song,
                                 onClick = {
                                     val at = allOrdered.indexOf(matching[i])
-                                    actions.playAll(allOrdered.map(songs::get), at.coerceAtLeast(0), false, playlist.name)
+                                    actions.playPlaylist(allOrdered.map(songs::get), at.coerceAtLeast(0), false, playlist.name)
                                 },
                                 modifier = Modifier.animateItem(),
                                 isCurrent = song.videoId == actions.currentVideoId,

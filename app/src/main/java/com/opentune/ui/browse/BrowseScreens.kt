@@ -145,7 +145,35 @@ class SongActions(
      * Song, "Playing from" label.
      */
     val playSong: (Song, String?) -> Unit = { song, source -> playAll(listOf(song), 0, false, source) },
+    /**
+     * The song at the place given plays first and the rest of the list follows shuffled, with
+     * similar songs mixed in: a song picked in a playlist while Smart shuffle is on.
+     * Songs, place, "Playing from" label.
+     */
+    val smartPlay: (List<Song>, Int, String?) -> Unit = { songs, index, source -> playAll(songs, index, false, source) },
 )
+
+/**
+ * Shuffle, or a song picked, in a playlist. With Smart shuffle on in Settings, both play shuffled
+ * with similar songs mixed in (a picked song first), instead of plain shuffle or the list in
+ * order. Plain when it's off, when the list is one song, or when none of it is on YouTube Music,
+ * which has nothing to find similar songs from. Play, which asks for the list in order, isn't
+ * this: use [SongActions.playAll].
+ */
+internal fun SongActions.playPlaylist(
+    songs: List<Song>,
+    index: Int,
+    shuffle: Boolean,
+    source: String?,
+    smartOn: Boolean = com.opentune.data.settings.AppSettings.playback.value.smartShuffle,
+) {
+    val smart = smartOn && songs.size > 1 && songs.any { com.opentune.data.isYouTubeId(it.videoId) }
+    when {
+        !smart -> playAll(songs, index, shuffle, source)
+        shuffle -> smartShuffle(songs, source)
+        else -> smartPlay(songs, index, source)
+    }
+}
 
 /** The same actions, with [onPlay] told each time something on the page starts playing. */
 internal fun SongActions.alsoOnPlay(onPlay: () -> Unit): SongActions = SongActions(
@@ -157,6 +185,7 @@ internal fun SongActions.alsoOnPlay(onPlay: () -> Unit): SongActions = SongActio
     playNext = playNext,
     addToQueue = addToQueue,
     smartShuffle = { songs, source -> onPlay(); smartShuffle(songs, source) },
+    smartPlay = { songs, index, source -> onPlay(); smartPlay(songs, index, source) },
     playSong = { song, source -> onPlay(); playSong(song, source) },
 )
 
@@ -1591,7 +1620,7 @@ fun CollectionScreen(
                                                 showPause = actions.queueSource == c.title && actions.currentVideoId != null && actions.isSounding,
                                                 onToggle = if (actions.queueSource == c.title && actions.currentVideoId != null) actions.togglePlayPause else null,
                                                 busy = actions.queueSource == c.title && actions.currentVideoId != null && actions.isPlaying && !actions.isSounding,
-                                                onShuffle = { actions.playAll(shown.ifEmpty { c.songs }, 0, true, c.title) },
+                                                onShuffle = { if (isAlbum) actions.playAll(shown.ifEmpty { c.songs }, 0, true, c.title) else actions.playPlaylist(shown.ifEmpty { c.songs }, 0, true, c.title) },
                                                 onSmartShuffle = { actions.smartShuffle(shown.ifEmpty { c.songs }, c.title) },
                                                 onSave = when {
                                                     accountSaved.saved && !saved -> accountSaved.ask
@@ -1614,7 +1643,7 @@ fun CollectionScreen(
                                 itemsIndexed(paged, key = { i, _ -> pagedKeys[i] }) { i, song ->
                                     SongListItem(
                                         song = song,
-                                        onClick = { val (list, at) = playableFrom(ordered, shown, i); actions.playAll(list, at, false, c.title) },
+                                        onClick = { val (list, at) = playableFrom(ordered, shown, i); if (isAlbum) actions.playAll(list, at, false, c.title) else actions.playPlaylist(list, at, false, c.title) },
                                         isCurrent = song.videoId == actions.currentVideoId,
                                         isPlaying = actions.isPlaying,
                                         leading = if (isAlbum) {
