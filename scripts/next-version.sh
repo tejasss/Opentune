@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Decides the next semantic version from commit messages since the latest v* tag, the same
-# way TejasCoditas/Aura-Music's .github/scripts/next_version.sh does, so both repositories'
-# release flows read the same keywords the same way.
+# way TejasCoditas/Aura-Music's .github/scripts/next_version.sh reads them (the keywords are the
+# same; this one reads every commit since the tag rather than only the newest).
 #
 # Keywords (matched case-insensitively; highest bump wins):
 #   major: "BREAKING CHANGE", "breaking:", a "!" before the colon (feat!: ...), or "[release major]"
@@ -10,8 +10,11 @@
 #          revert, or "[release patch]"
 #   skip:  "[skip release]" / "[skip ci]" anywhere in the triggering commit, or no keyword matched
 #
-# Only the commit at HEAD needs a keyword to trigger a release; any earlier unreleased commits
-# (docs, chores, CI) ship alongside it, folded into the same bump.
+# Every commit since the latest v* tag is read, not only the newest: a keyword in any of them
+# releases, so a merge commit ("Merge pull request #12 ...") or a trailing docs/chore commit on
+# top of a feature doesn't hide it. The highest bump among them wins, and the commits without a
+# keyword ship alongside. Only "[skip release]" / "[skip ci]" on the commit at HEAD (the release
+# commit itself carries it) stops a release.
 #
 # Knows nothing of this repository beyond its git history and its v*-tag convention, so it works
 # unchanged for any project that tags releases "vX.Y.Z".
@@ -32,7 +35,6 @@ fi
 subjects=$(git log --format='%s' $range)
 bodies=$(git log --format='%B' $range)
 head_msg=$(git log -1 --format='%B')
-head_subject=$(git log -1 --format='%s')
 
 emit() {
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
@@ -43,13 +45,6 @@ emit() {
 }
 
 if [ -z "$subjects" ] || echo "$head_msg" | grep -qiE '\[skip (release|ci)\]'; then
-  emit "release=false"
-  emit "previous_tag=$last_tag"
-  exit 0
-fi
-
-if ! echo "$head_msg" | grep -qiE '\[release (major|minor|patch)\]|BREAKING[ -]CHANGE' \
-   && ! echo "$head_subject" | grep -qiE '^([A-Za-z]+(\([^)]*\))?!:|(feat|feature|add|new|implement|fix|bug|hotfix|patch|perf|refactor|improve|update|revert)\b)'; then
   emit "release=false"
   emit "previous_tag=$last_tag"
   exit 0
