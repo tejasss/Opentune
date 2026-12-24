@@ -10,6 +10,10 @@ wrote one (`scripts/gen-changelog-notes.sh`), then moves it into that version's 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-24
+
+- Add songs: suggestions, previews and recommended songs
+
 ## [1.3.0] - 2026-12-18
 - Songs tapped from a search of a playlist, Liked Music, local music or a download list now
   play the whole list from that song, in its order, instead of only the search matches.
