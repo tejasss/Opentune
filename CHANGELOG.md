@@ -10,6 +10,12 @@ wrote one (`scripts/gen-changelog-notes.sh`), then moves it into that version's 
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24
+
+- Add channels to Listen together
+- Add host handover to Listen together rooms
+- Add songs from inside a Listen together room
+
 ## [1.5.0] - 2026-12-24
 
 - Add songs on playlists from the account's YouTube Music
