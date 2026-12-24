@@ -2352,7 +2352,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                                 com.opentune.ui.theme.AppLoading()
                             }
                         } else if (playlist.spotifyId == null && !searching && query.isBlank()) {
-                            recommendedSongs(recommended, id, songs, preview)
+                            recommendedSongs(recommended, songs, preview) { LibraryStore.addToPlaylist(id, it) }
                         }
                     }
                 }

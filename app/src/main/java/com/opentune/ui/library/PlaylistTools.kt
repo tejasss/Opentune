@@ -220,6 +220,52 @@ fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit, actions: SongAction
     val playlist = playlists.firstOrNull { it.id == playlistId }
     val inList = playlist?.songs?.map { it.videoId }?.toSet().orEmpty()
     val progress by com.opentune.data.spotify.SpotifyPlaylistWrites.progress.collectAsState()
+    val own = remember(playlist?.songs) { playlist?.songs?.map { it.toSong() }.orEmpty() }
+    AddSongsCard(
+        key = playlistId, name = playlist?.name.orEmpty(), inList = inList, own = own,
+        progressOf = { song -> progress[com.opentune.data.spotify.SpotifyPlaylistWrites.SaveKey(playlistId, song.videoId)] },
+        onAdd = { song -> LibraryStore.addToPlaylist(playlistId, song) },
+        onDismiss = onDismiss, actions = actions,
+    )
+}
+
+/**
+ * [AddSongsSheet] for a playlist on the account's YouTube Music, made there or in the app and
+ * kept there: songs go to the account itself. [onAdded] hears each one that was taken, so the
+ * page can read the list again once the sheet closes.
+ */
+@Composable
+internal fun AddSongsToAccountSheet(c: com.opentune.data.Collection, onAdded: () -> Unit, onDismiss: () -> Unit, actions: SongActions? = null) {
+    var added by remember(c.browseId) { mutableStateOf<Set<String>>(emptySet()) }
+    var working by remember(c.browseId) { mutableStateOf<Map<String, com.opentune.data.spotify.SpotifyPlaylistWrites.SaveProgress>>(emptyMap()) }
+    val inList = remember(c.songs, added) { c.songs.mapTo(HashSet()) { it.videoId } + added }
+    AddSongsCard(
+        key = c.browseId, name = c.title, inList = inList, own = c.songs,
+        progressOf = { song -> working[song.videoId] },
+        onAdd = { song ->
+            working = working + (song.videoId to com.opentune.data.spotify.SpotifyPlaylistWrites.SaveProgress("Adding…", busy = true))
+            com.opentune.data.library.PlaylistSync.addToAccountPlaylist(c.browseId, listOf(song)) { ok ->
+                working = if (ok) working - song.videoId
+                else working + (song.videoId to com.opentune.data.spotify.SpotifyPlaylistWrites.SaveProgress("Couldn't add it. Check the connection and try again.", failed = true))
+                if (ok) { added = added + song.videoId; onAdded() }
+            }
+        },
+        onDismiss = onDismiss, actions = actions,
+    )
+}
+
+/** The sheet itself, for a playlist that's [key], called [name], holding [own]; [inList] are the ids in it now. */
+@Composable
+internal fun AddSongsCard(
+    key: String,
+    name: String,
+    inList: Set<String>,
+    own: List<Song>,
+    progressOf: (Song) -> com.opentune.data.spotify.SpotifyPlaylistWrites.SaveProgress?,
+    onAdd: (Song) -> Unit,
+    onDismiss: () -> Unit,
+    actions: SongActions? = null,
+) {
     val preview = rememberPreview(actions)
     // What's offered is worked out as the sheet opens and then kept, so a song just added
     // stays where it was, as a check, instead of the rows shifting under the finger.
@@ -227,8 +273,7 @@ fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit, actions: SongAction
     val records by History.records.collectAsState()
     val recent = remember(records) { PlaylistSuggestions.played(emptySet()) }
     val liked = remember { PlaylistSuggestions.liked(inList = opened, also = recent.mapTo(HashSet()) { it.videoId }) }
-    val recommended = rememberRecommended(playlistId, playlist?.name.orEmpty())
-    val own = remember(playlist?.songs) { playlist?.songs?.map { it.toSong() }.orEmpty() }
+    val recommended = rememberRecommended(key, name)
     // Recommendations skip what the sections above already show.
     val shownAbove = remember(recent, liked) { opened + recent.map { it.videoId } + liked.map { it.videoId } }
     LaunchedEffect(recommended) { recommended.load(own, shownAbove) }
@@ -281,11 +326,11 @@ fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit, actions: SongAction
         @Composable
         fun row(song: Song) = AddRow(
             song, song.videoId in inList,
-            progress[com.opentune.data.spotify.SpotifyPlaylistWrites.SaveKey(playlistId, song.videoId)],
+            progressOf(song),
             previewing = preview.playing == song.videoId,
             previewLoading = preview.playing == song.videoId && !preview.sounding,
             onPreview = { preview.toggle(song) },
-        ) { LibraryStore.addToPlaylist(playlistId, song) }
+        ) { onAdd(song) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             searchError?.let { message ->
                 Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(10.dp))
