@@ -155,10 +155,18 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   "Catch up" puts you back in step. When the host leaves, or loses its
   connection, whoever has been in the room longest hosts from there and the
   music plays on; the room ends when its last listener leaves, or when the
-  host ends it for everyone. Rooms run over public Nostr relays with
+  host ends it for everyone. **Channels** are rooms with a name: type the same
+  name (and passphrase, if it has one) on any phone and you meet in the same
+  place, with the ones you've been in and pinned a tap away. Joining an empty
+  channel opens it. There's no server behind them, so a channel is only there
+  while someone is in it, and its songs and chat aren't kept. Without a
+  passphrase, anyone who guesses the name can ask to come in; with one, people
+  who type it come straight in. An invite link or code opens the channel by
+  itself. Rooms run over public Nostr relays with
   no account or server: messages are encrypted with a key from the room
   code and sent as ephemeral events that relays don't keep. Invites open
-  with an `opentune://together/<code>` link or by typing the code.
+  with an `opentune://together/<code>` link or by typing the code; a
+  channel's link adds its name, `?channel=<name>`.
 - **Picks up where you left off.** The queue, song and position come back
   at launch, paused, without fetching anything until you press play.
 - **Home-screen widget.** Cover, title and artist, with previous,

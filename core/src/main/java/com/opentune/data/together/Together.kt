@@ -6,6 +6,7 @@ import com.opentune.data.model.Song
 import com.opentune.playback.PlayerConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -89,6 +91,8 @@ object Together {
         val askToJoin: Boolean = true,
         /** Member ids of the people talking right now (others; this phone's own talk is [Together.speaking]). */
         val talking: List<String> = emptyList(),
+        /** The channel's name, "" when only its code is known, or null for a room that isn't a channel. */
+        val channel: String? = null,
     ) {
         val following get() = !hosting && phase == Phase.Live
     }
@@ -118,6 +122,7 @@ object Together {
     fun init(context: Context) {
         appContext = context.applicationContext
         prefs = context.getSharedPreferences("together", Context.MODE_PRIVATE)
+        Channels.init(context)
         _picksPlayNow.value = prefs?.getBoolean("picks_play_now", false) ?: false
         _talkMuted.value = prefs?.getBoolean("talk_muted", false) ?: false
     }
@@ -130,7 +135,8 @@ object Together {
     fun reject(id: String) = session?.reject(id)
     fun remove(id: String) = session?.remove(id)
     fun setAskToJoin(on: Boolean) {
-        prefs?.edit { putBoolean("ask_to_join", on) }
+        // A channel goes by whether it has a passphrase, and hands the choice on with the room.
+        if (_room.value?.channel == null) prefs?.edit { putBoolean("ask_to_join", on) }
         session?.setAskToJoin(on)
     }
 
@@ -277,30 +283,50 @@ object Together {
 
     fun create(name: String): RoomCode {
         leave()
-        val code = RoomCode.generate()
+        // One in a thousand would pass for a channel's.
+        val code = generateSequence { RoomCode.generate() }.first { !Channels.isChannel(it) }
         start(code, name, hosting = true)
         return code
     }
 
-    fun join(code: RoomCode, name: String) {
+    /**
+     * Joins a room by its code. A channel's code opens the channel when
+     * there's no one in it; [channel] is its name and [locked] whether it has
+     * a passphrase, where they're known.
+     */
+    fun join(code: RoomCode, name: String, channel: String? = null, locked: Boolean? = null) {
         if (session?.code == code && _room.value?.phase != Phase.Ended) return
         leave()
-        start(code, name, hosting = false)
+        val title = if (Channels.isChannel(code)) channel?.let(Channels::tidy) ?: Channels.of(code)?.name.orEmpty() else null
+        start(code, name, hosting = false, channel = title, locked = locked)
     }
 
-    private fun start(code: RoomCode, name: String, hosting: Boolean) {
+    /** Remembers the channel once in it, so one that never answered isn't kept. */
+    private var visit: Job? = null
+
+    private fun start(code: RoomCode, name: String, hosting: Boolean, channel: String? = null, locked: Boolean? = null) {
         val clean = name.trim().take(30).ifBlank { "Someone" }
         savedName = clean
-        _room.value = Room(code, hosting, clean)
+        _room.value = Room(code, hosting, clean, channel = channel)
+        if (channel != null) visit = main.launch {
+            val r = _room.first { it?.code == code && it.phase == Phase.Live } ?: return@launch
+            Channels.visited(code, r.channel.orEmpty(), locked)
+        }
         val p = player ?: return
+        // A passphrase already keeps strangers out; a name alone doesn't.
+        val ask = if (channel == null) askToJoin else !(locked ?: Channels.of(code)?.locked ?: false)
         val filter = buildJsonObject {
             put("kinds", JsonArray(listOf(JsonPrimitive(KIND))))
             put("#t", JsonArray(listOf(JsonPrimitive(code.tag))))
             put("since", System.currentTimeMillis() / 1000 - 10)
         }
         val talk = TalkSink { id, _, cfg, frames, done -> if (!_talkMuted.value) voicePlayer?.talk(id, cfg, frames, done) }
-        session = RoomSession(code, clean, hosting, p, RelayPool(RELAYS, filter), _room, ::notice, main, askToJoin, talk,
-            onQueue = { q -> _room.update { r -> if (r?.code == code) r.copy(queue = q) else r } }).also { it.start() }
+        session = RoomSession(code, clean, hosting, p, RelayPool(RELAYS, filter), _room, ::notice, main, ask, talk,
+            onQueue = { q -> _room.update { r -> if (r?.code == code) r.copy(queue = q) else r } },
+            channel = channel, onChannel = { n ->
+                _room.update { r -> if (r?.code == code) r.copy(channel = n) else r }
+                if (_room.value?.phase == Phase.Live) Channels.visited(code, n)
+            }).also { it.start() }
     }
 
     /** Leaves the room. A room this phone hosts goes on with someone else hosting, if there's anyone. */
@@ -310,6 +336,8 @@ object Together {
     fun endRoom() = stop(end = true)
 
     private fun stop(end: Boolean) {
+        visit?.cancel()
+        visit = null
         endCall()
         stopVoice()
         voicePlayer?.stop()

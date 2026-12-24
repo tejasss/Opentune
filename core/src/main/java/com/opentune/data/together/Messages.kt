@@ -81,6 +81,10 @@ sealed interface Msg {
         val term: Int = 0,
         /** The host's place in line when it took over, which settles two taking over at once. */
         val rank: Int = 0,
+        /** When the host took the room, by its own clock. */
+        val since: Long = 0,
+        /** The channel's name, when the room is one (see [Channels]). */
+        val channel: String? = null,
         /** Knocking needs approval, so whoever takes over keeps it that way. */
         val ask: Boolean = true,
     ) : Msg
@@ -92,8 +96,11 @@ sealed interface Msg {
      */
     @Serializable @SerialName("queue") data class Queue(val after: String? = null, val items: List<Track> = emptyList()) : Msg
 
-    /** The host leaving, or giving way to another host: [to] has the room from now on. */
-    @Serializable @SerialName("handover") data class Handover(val to: String, val term: Int) : Msg
+    /**
+     * The host leaving, or giving way to another host: [to] has the room from
+     * now on. With [knock], [to]'s room has a key of its own, to knock for.
+     */
+    @Serializable @SerialName("handover") data class Handover(val to: String, val term: Int, val knock: Boolean = false) : Msg
 
     /** The host closed the room. */
     @Serializable @SerialName("end") data object End : Msg
@@ -120,6 +127,14 @@ sealed interface Msg {
     /** The host turning [to] away, or, with [removed], putting them out of the room. */
     @Serializable @SerialName("deny") data class Deny(val to: String, val removed: Boolean = false, val host: String = "") : Msg
 
+    /**
+     * Someone hosting this room, said now and then. Two rooms can start
+     * under one code, each with its own key and so deaf to the other; this
+     * is how their hosts find out. Anyone with the code can say it, so
+     * it's believed only by a host with little to lose (see [RoomSession]).
+     */
+    @Serializable @SerialName("hosting") data class Hosting(val host: String, val term: Int = 0, val rank: Int = 0, val since: Long = 0) : Msg
+
     // ---- In the room, sealed with the room key. ----
 
     /**
@@ -142,13 +157,15 @@ sealed interface Msg {
 
     companion object {
         /** Whether [m] travels in the lobby, under the room code, rather than under the room key. */
-        fun inLobby(m: Msg) = m is Hello || m is Bye || m is Pending || m is Admit || m is Deny || m is End
+        fun inLobby(m: Msg) = m is Hello || m is Bye || m is Pending || m is Admit || m is Deny || m is End || m is Hosting
         val json = Json { classDiscriminator = "t"; ignoreUnknownKeys = true; encodeDefaults = false }
         fun encode(m: Msg) = json.encodeToString(serializer(), m)
         fun decode(s: String): Msg? = runCatching { json.decodeFromString(serializer(), s) }.getOrNull()
     }
 }
 
+/** The longest a channel's name can be. */
+const val CHANNEL_NAME_MAX = 40
 /** How many of the next songs each [Msg.State] carries, and how many a [Msg.Queue] does. */
 internal const val NEXT_MAX = 10
 /** Relays turn away events much over 64 KB; this many songs come to about half that. */
@@ -165,16 +182,19 @@ fun heirs(members: List<Member>, host: String?): List<Member> {
 }
 
 /**
- * With two phones both hosting the room, whether the first is the room's
- * host: the later [term][Msg.State.term], then the one nearer the front of
- * the line, then the lower id. Every phone works out the same answer.
+ * One phone's claim to host the room. With two of them, the room is with the
+ * later [term][Msg.State.term], then the one nearer the front of the line,
+ * then whoever has hosted longer, then the lower id. Every phone works out
+ * the same answer from the same messages.
  */
-internal fun outranks(term: Int, rank: Int, id: String, otherTerm: Int, otherRank: Int, otherId: String): Boolean =
-    when {
-        term != otherTerm -> term > otherTerm
-        rank != otherRank -> rank < otherRank
-        else -> id < otherId
+internal data class Claim(val term: Int, val rank: Int, val since: Long, val id: String) {
+    infix fun outranks(other: Claim): Boolean = when {
+        term != other.term -> term > other.term
+        rank != other.rank -> rank < other.rank
+        since != other.since -> since < other.since
+        else -> id < other.id
     }
+}
 
 /**
  * The songs to follow [playing] in the room, from the host's last [state]

@@ -3399,6 +3399,12 @@ private fun TogetherPill(room: Together.Room, onClick: () -> Unit) {
         label = {
             Text(
                 when {
+                    !room.channel.isNullOrBlank() && !room.holding && room.phase == Together.Phase.Live -> com.opentune.i18n.Tr.f(
+                        "{0} · {1} listening",
+                        room.channel.orEmpty(),
+                        room.members.size
+                    )
+
                     room.hosting -> com.opentune.i18n.Tr.f(
                         "Your room · {0} listening",
                         room.members.size

@@ -16,8 +16,10 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.foundation.layout.PaddingValues
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import com.opentune.ui.together.TogetherScreen
+import com.opentune.data.together.Channels
 import com.opentune.data.together.Member
 import com.opentune.data.together.RoomCode
 import com.opentune.data.together.Together
@@ -193,6 +195,60 @@ class TogetherScreenshotTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         compose.onNodeWithText("End the room?").assertExists()
+    }
+
+    /** Channels to go back to, pinned first, and a name and passphrase for another. */
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h1200dp-xxhdpi", application = android.app.Application::class)
+    fun channels() {
+        Channels.init(ApplicationProvider.getApplicationContext())
+        val (a, b, c) = List(3) { RoomCode.generate() }
+        Channels.visited(a, "Night drive", locked = true, now = 1)
+        Channels.visited(b, "Sunday cooking", now = 2)
+        Channels.visited(c, "Gym", now = 3)
+        Channels.pin(a.raw, true)
+        shoot("together-channels") { StartRoom(code = null, onBack = {}) }
+        compose.onNodeWithContentDescription("Your name").performTextInput("Asha")
+        compose.onNodeWithText("Channels").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        compose.onNodeWithText("Pinned · Passphrase").assertExists()
+        compose.onNodeWithText("Join channel").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Remove Gym from the list").performClick()
+        compose.onNodeWithText("Gym").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Channel name").performTextInput("Road trip")
+        compose.onNodeWithText("Join channel").assertIsEnabled()
+        compose.onNodeWithText("Without a passphrase, anyone who guesses the name can ask to come in.").assertExists()
+        saveTop("together-channels")
+        // A tap on one goes straight in.
+        try {
+            compose.onNodeWithText("Night drive").performClick()
+            compose.waitForIdle()
+            assertEquals(a, Together.room.value?.code)
+        } finally {
+            Together.leave()
+        }
+    }
+
+    @Test fun aChannelsInviteShowsItsName() {
+        val code = Channels.codeFor("Night drive")
+        val link = Links.targetOf(Channels.link(code, "Night drive")) as LinkTarget.Together
+        shoot("together-channel-invite") { TogetherScreen(PaddingValues(), link.code, onBack = {}, channel = link.channel) }
+        compose.onNodeWithText("Night drive").assertExists()
+        compose.onNodeWithText("Join").assertIsEnabled()
+        try {
+            compose.onNodeWithText("Join").performClick()
+            compose.waitForIdle()
+            assertEquals("Night drive", Together.room.value?.channel)
+        } finally {
+            Together.leave()
+        }
+    }
+
+    @Test fun aChannelIsCalledByItsName() {
+        shoot("together-channel") { RoomView(queued.copy(channel = "Night drive"), onBack = {}) }
+        compose.onNodeWithText("Night drive").assertIsDisplayed()
+        compose.onNodeWithText("CHANNEL CODE").assertIsDisplayed()
+        compose.onNodeWithText("Leave channel").assertIsDisplayed()
     }
 
     /** Nothing can be sent before the host lets a guest in, so there's no button for it. */

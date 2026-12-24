@@ -213,6 +213,21 @@ class HandoverTest {
         assertEquals(1, ravi.room.members.size)
     }
 
+    /** Knocking when the host leaves, someone is answered by the next one. */
+    @Test fun someoneStillWaitingIsAnsweredByTheNewHost() = runBlocking {
+        val asha = phone("Asha", hosting = true, ask = true)
+        val ravi = phone("Ravi")
+        waitFor("Ravi knocks") { asha.room.requests.size == 1 }
+        onThread { asha.session.approve(asha.room.requests.single().id) }
+        waitFor("Ravi in line") { heirs(ravi.room.members, asha.id).size == 1 }
+        val meera = phone("Meera")
+        waitFor("Meera waiting for Asha") { meera.room.phase == Together.Phase.Waiting && meera.room.hostName == "Asha" }
+        onThread { asha.session.stop(saying = true) }
+        waitFor("Meera waiting for Ravi") { ravi.room.requests.map { it.name } == listOf("Meera") && meera.room.hostName == "Ravi" }
+        onThread { ravi.session.approve(ravi.room.requests.single().id) }
+        waitFor("Meera in step with Ravi") { meera.room.phase == Together.Phase.Live && meera.song == ravi.song }
+    }
+
     /** Someone who paused for themselves would leave the room silent. */
     @Test fun someonePausedForThemselvesIsPassedOver() = runBlocking {
         val (asha, ravi, meera) = three()
@@ -239,11 +254,13 @@ class HandoverTest {
     }
 
     @Test fun everyoneRanksTwoHostsTheSame() {
-        assertTrue("later", outranks(2, 5, "z", 1, 0, "a"))
-        assertTrue("nearer the front", outranks(1, 0, "z", 1, 1, "a"))
-        assertTrue("then the id", outranks(1, 0, "a", 1, 0, "b"))
-        assertFalse(outranks(1, 0, "b", 1, 0, "a"))
-        assertFalse("not itself", outranks(1, 0, "a", 1, 0, "a"))
+        val c = Claim(term = 1, rank = 1, since = 100, id = "m")
+        assertTrue("later", c.copy(term = 2, rank = 5, since = 900) outranks c)
+        assertTrue("nearer the front", c.copy(rank = 0, since = 900) outranks c)
+        assertTrue("hosting longer", c.copy(since = 50, id = "z") outranks c)
+        assertTrue("then the id", c.copy(id = "a") outranks c)
+        listOf(c.copy(term = 2), c.copy(rank = 0), c.copy(since = 50), c.copy(id = "a")).forEach { assertFalse(c outranks it) }
+        assertFalse("not itself", c outranks c)
     }
 
     @Test fun theQueueIsPickedUpFromTheSongPlaying() {
