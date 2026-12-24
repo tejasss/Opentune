@@ -125,6 +125,7 @@ import com.opentune.data.settings.AppSettings
 import com.opentune.data.together.Member
 import com.opentune.data.together.RoomCode
 import com.opentune.data.together.Together
+import com.opentune.data.together.Track
 import com.opentune.ui.KeepChromeOut
 import com.opentune.ui.components.Artwork
 import com.opentune.ui.components.GlassPage
@@ -567,6 +568,7 @@ internal fun RoomView(
     var message by rememberSaveable { mutableStateOf("") }
     var inviting by rememberSaveable(r.code.raw) { mutableStateOf(openInvite) }
     var open by rememberSaveable(r.code.raw) { mutableStateOf(false) }
+    var adding by rememberSaveable(r.code.raw) { mutableStateOf(false) }
     val typing = remember { FocusRequester() }
     val list = rememberLazyListState()
     // The island sits on the dock, and on the keyboard while it's up.
@@ -611,6 +613,7 @@ internal fun RoomView(
     val shown = remember(r.code) { Animatable(if (still) 1f else 0f) }
     LaunchedEffect(r.code) { if (!still) shown.animateTo(1f, spring(dampingRatio = 0.9f, stiffness = 240f)) }
     if (inviting) InviteSheet(r.code, r.hosting, onDismiss = { inviting = false })
+    if (adding && r.canAdd) AddToRoom(r, onDismiss = { adding = false })
     val meSpeaking by Together.speaking.collectAsState()
     val speaking = r.talking.toSet() + listOfNotNull(r.myId.takeIf { meSpeaking })
     GlassPage(
@@ -644,7 +647,7 @@ internal fun RoomView(
         ) {
             item { PageHeader(if (r.hosting) "Your room" else com.opentune.i18n.Tr.f("{0}'s room", r.hostName ?: com.opentune.i18n.Tr.t("Friend")), onBack = onBack) }
             item { CodeCard(r, onInvite = { inviting = true }, onCopy = { copyCode(context, r.code) }) }
-            item { NowInRoom(r) }
+            item { NowInRoom(r, onAddSongs = { adding = true }) }
             if (r.holding) {
                 item {
                     Row(
@@ -660,6 +663,10 @@ internal fun RoomView(
             if (r.hosting && r.requests.isNotEmpty()) {
                 item { SectionHeader("Asking to join", subtitle = com.opentune.i18n.Tr.f("{0} waiting", r.requests.size)) }
                 items(r.requests.size, key = { "req:" + r.requests[it].id }) { i -> RequestRow(r.requests[i]) }
+            }
+            if (r.queue.isNotEmpty()) {
+                item { SectionHeader("Up next") }
+                item { UpNext(r.queue) }
             }
             item { SectionHeader("Listening", subtitle = com.opentune.i18n.Tr.f("{0} in the room", r.members.size)) }
             item { Members(r.members, r.myId, canRemove = r.hosting, speaking = speaking) }
@@ -1130,8 +1137,60 @@ private fun LiveStatus(r: Together.Room) {
 
 private val LIVE = Color(0xFF4CAF50)
 
+/** Whether songs can go to the room now: always for its host, and for a guest once in step. */
+private val Together.Room.canAdd get() = phase == Together.Phase.Live || hosting && phase != Together.Phase.Ended
+
+/** The Add songs sheet, putting songs in the room's queue. */
 @Composable
-private fun NowInRoom(r: Together.Room) {
+private fun AddToRoom(r: Together.Room, onDismiss: () -> Unit) {
+    // A song sent shows as added at once, not after the trip to the host and back.
+    var sent by rememberSaveable(r.code.raw) { mutableStateOf(emptyList<String>()) }
+    val playNow by Together.picksPlayNow.collectAsState()
+    val coming = listOfNotNull(r.track) + r.queue
+    com.opentune.ui.library.AddSongsCard(
+        key = r.code.raw,
+        name = "",
+        inList = coming.mapTo(HashSet()) { it.id } + sent,
+        own = coming.map { it.toSong() },
+        progressOf = { null },
+        onAdd = { song -> if (Together.suggest(song)) sent = sent + song.videoId },
+        onDismiss = onDismiss,
+        basedOn = "Based on what the room is playing",
+        addLabel = if (!r.hosting && r.open && playNow) "Play for everyone" else "Add to the room's queue",
+        // Songs only on this phone can't be heard by the others.
+        accepts = { Track.of(it) != null },
+    )
+}
+
+/** The next songs in the room, with who added each; one from the host's own queue says only its artist. */
+@Composable
+private fun UpNext(queue: List<Track>) {
+    Column(Modifier.padding(vertical = GAP).roomCard().padding(vertical = 6.dp)) {
+        queue.forEach { t ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Artwork(t.thumb, Modifier.size(44.dp), AppShapes.small)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    t.by?.let { AddedBy(it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddedBy(name: String) = Text(
+    com.opentune.i18n.Tr.f("Added by {0}", name),
+    style = MaterialTheme.typography.labelMedium,
+    color = MaterialTheme.colorScheme.primary,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+private fun NowInRoom(r: Together.Room, onAddSongs: () -> Unit) {
     val t = r.track
     Column(Modifier.padding(vertical = GAP).roomCard().padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1150,6 +1209,7 @@ private fun NowInRoom(r: Together.Room) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (t != null) Text(t.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                t?.by?.let { AddedBy(it) }
             }
         }
         AnimatedVisibility(r.hosting && t == null && !r.hostPrivate) {
@@ -1160,9 +1220,14 @@ private fun NowInRoom(r: Together.Room) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (r.canAdd) {
+            FilledTonalButton(onClick = onAddSongs, Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp)) {
+                Icon(ImageVector.vectorResource(AppIcons.PlaylistAdd), null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Add songs")
+            }
+        }
         if (!r.hosting) {
             Text(
-                "Add songs from any song's menu with Add to queue: they go to the room.",
+                "Any song you pick elsewhere in the app goes to the room too.",
                 Modifier.padding(top = 10.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

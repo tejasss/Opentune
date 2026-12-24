@@ -31,6 +31,15 @@ class RoomTest {
         assertEquals(Msg.Chat("hi"), Msg.decode("""{"t":"chat","text":"hi","extra":1}"""))
     }
 
+    @Test fun aTrackFromAnOlderAppHasNoOneNamed() {
+        val old = """{"t":"state","seq":1,"host":"Asha","next":[{"id":"dQw4w9WgXcQ","title":"T","artist":"A"}]}"""
+        val track = (Msg.decode(old) as Msg.State).next.single()
+        assertNull(track.by)
+        // And a track nobody added says nothing about it, so older apps see what they always have.
+        assertTrue("\"by\"" !in Msg.encode(Msg.Ask("add", track = track)))
+        assertEquals("Ravi", (Msg.decode(Msg.encode(Msg.Ask("add", track = track.copy(by = "Ravi")))) as Msg.Ask).track?.by)
+    }
+
     @Test fun onlySongsOtherPhonesCanPlayAreShared() {
         assertEquals("dQw4w9WgXcQ", Track.of(song)?.id)
         assertNull(Track.of(song.copy(videoId = "local:42")))

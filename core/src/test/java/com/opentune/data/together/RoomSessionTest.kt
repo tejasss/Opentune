@@ -341,6 +341,34 @@ class RoomSessionTest {
         assertTrue(onThread { hostPlayer.queue.value.any { it.videoId == b.videoId } })
     }
 
+    @Test fun theQueueSaysWhoAddedWhat() = runBlocking {
+        val hub = Hub()
+        val code = RoomCode.generate()
+        val hostPlayer = FakePlayer()
+        val hostState = MutableStateFlow<Together.Room?>(Together.Room(code, true, "Asha"))
+        val guestState = MutableStateFlow<Together.Room?>(Together.Room(code, false, "Ravi"))
+        lateinit var host: RoomSession
+        lateinit var guest: RoomSession
+        val hostQueue = MutableStateFlow<List<Track>>(emptyList())
+        val guestQueue = MutableStateFlow<List<Track>>(emptyList())
+        val d = song("ddddddddddd", "Song D")
+        onThread {
+            hostPlayer.playAll(listOf(a, b), 0, false, null, 0)
+            host = RoomSession(code, "Asha", true, hostPlayer, hub.transport(), hostState, {}, scope, askToJoin = false, onQueue = { hostQueue.value = it }).also { it.start() }
+            guest = RoomSession(code, "Ravi", false, FakePlayer(), hub.transport(), guestState, {}, scope, onQueue = { guestQueue.value = it }).also { it.start() }
+        }
+        waitFor("in") { guestState.value!!.phase == Together.Phase.Live }
+        onThread { guest.suggest(c); host.suggest(d) }
+        // The host's own queue has no name on it; what people added has theirs, on every phone.
+        val expected = listOf(b.videoId to null, c.videoId to "Ravi", d.videoId to "Asha")
+        waitFor("the queue on both phones") {
+            listOf(hostQueue, guestQueue).all { q -> q.value.map { it.id to it.by }.sortedBy { it.first } == expected }
+        }
+        // It stays with the song once it's the one playing.
+        onThread { while (hostPlayer.currentSong.value?.videoId != c.videoId) hostPlayer.skipNext() }
+        waitFor("playing Ravi's song") { guestState.value!!.track?.let { it.id to it.by } == c.videoId to "Ravi" }
+    }
+
     @Test fun theHostLetsAGuestInOrTurnsThemAway() = runBlocking {
         val hub = Hub()
         val code = RoomCode.generate()

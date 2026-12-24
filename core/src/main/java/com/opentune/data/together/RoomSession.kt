@@ -97,6 +97,10 @@ private const val SYNC_TICK_MS = 250L
 private const val SETTLE_MS = 500L
 /** After a guest's own button, how long to wait for the host to catch up before following it again. */
 private const val LOCAL_MS = 1_500L
+/** How long a song just added has to turn up in the player's queue before who added it is forgotten. */
+private const val ADDED_MS = 10_000L
+private class Added(val name: String, val at: Long)
+
 private class Member0(val name: String, var lastSeen: Long)
 
 /**
@@ -118,6 +122,8 @@ internal class RoomSession(
     private val talkSink: TalkSink = TalkSink { _, _, _, _, _ -> },
     private val hereMs: Long = HERE_MS,
     private val memberTimeoutMs: Long = MEMBER_TIMEOUT_MS,
+    /** Told the next songs in the room each time they're sent or arrive, with who added each (see [Track.by]). */
+    private val onQueue: (List<Track>) -> Unit = {},
 ) {
     private val key = Schnorr.newPrivateKey()
     private val me = Schnorr.publicKey(key).toHex()
@@ -146,6 +152,8 @@ internal class RoomSession(
     private var open = false
     private var lastSent: Msg.State? = null
     private var lastSentLocal = 0L
+    /** Who added what to the queue, by song, and when. */
+    private val addedBy = mutableMapOf<String, Added>()
 
     // guest
     private var hostKey: String? = null
@@ -337,11 +345,27 @@ internal class RoomSession(
         if (!on) requests.entries.toList().forEach { (id, r) -> letIn(id, r.name, System.currentTimeMillis()) }
     }
 
+    private fun added(track: Track, name: String) {
+        addedBy[track.id] = Added(name, System.currentTimeMillis())
+    }
+
+    /** Lets go of who added songs that have left the queue; one just added may not have reached it yet. */
+    private fun forgetAdded() {
+        if (addedBy.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val queued = player.queue.value.mapTo(HashSet()) { it.videoId }
+        addedBy.entries.removeAll { (id, a) -> id !in queued && now - a.at > ADDED_MS }
+    }
+
+    /** [song] as the room passes it around, with who added it. */
+    private fun shared(song: Song): Track? = Track.of(song)?.let { it.copy(by = addedBy[it.id]?.name) }
+
     private fun sendState() {
         val p = player
+        forgetAdded()
         val song = p.currentSong.value
-        val track = song?.let(Track::of)
-        val upcoming = p.upNext.value.take(10).mapNotNull { i -> p.queue.value.getOrNull(i)?.let(Track::of) }
+        val track = song?.let(::shared)
+        val upcoming = p.upNext.value.take(10).mapNotNull { i -> p.queue.value.getOrNull(i)?.let(::shared) }
         val s = Msg.State(
             seq = ++seq,
             host = myName,
@@ -356,6 +380,7 @@ internal class RoomSession(
         )
         lastSent = s
         lastSentLocal = System.currentTimeMillis()
+        onQueue(upcoming)
         update { it.copy(track = track, hostPrivate = s.private, open = open, members = s.members) }
         send(s)
     }
@@ -405,6 +430,7 @@ internal class RoomSession(
                 if (msg.action == "add" || (msg.action == "now" && !open)) {
                     val t = msg.track ?: return
                     t.station?.let(Radio::played)
+                    added(t, who)
                     p.addToQueue(t.toSong())
                     addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} added {1}", who, t.title), system = true))
                     return
@@ -413,6 +439,7 @@ internal class RoomSession(
                     // Guests may control playback: their pick starts for everyone.
                     val t = msg.track ?: return
                     t.station?.let(Radio::played)
+                    added(t, who)
                     p.playNow(t.toSong())
                     addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} played {1}", who, t.title), system = true))
                     return
@@ -521,6 +548,7 @@ internal class RoomSession(
                         track = msg.track, hostPrivate = msg.private,
                     )
                 }
+                onQueue(msg.next)
                 if (first) addChat(ChatLine("", com.opentune.i18n.Tr.f("You joined {0}'s room", msg.host), system = true))
                 else if (before != null) {
                     // Comings and goings, from the host's list of who's in.
@@ -678,7 +706,9 @@ internal class RoomSession(
             return true
         }
         if (hosting) {
+            added(t, myName)
             player.addToQueue(song)
+            addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} added {1}", myName, t.title), system = true))
             return true
         }
         val r = state.value ?: return false

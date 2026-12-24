@@ -131,6 +131,49 @@ class TogetherScreenshotTest {
         shoot("together-room") { RoomView(room, onBack = {}) }
     }
 
+    private val queued = Together.Room(
+        code = RoomCode.parse("K7QX-M2PA-9DTE")!!, hosting = false, myName = "Ravi", phase = Together.Phase.Live, relays = 6, myId = "b",
+        members = listOf(Member("a", "Asha", host = true), Member("b", "Ravi"), Member("c", "Meera")), hostName = "Asha",
+        track = Track("4NRXx6U8ABQ", "Blinding Lights", "The Weeknd", by = "Meera"),
+        queue = listOf(
+            Track("aaaaaaaaaaa", "Levitating", "Dua Lipa", by = "Ravi"),
+            Track("bbbbbbbbbbb", "As It Was", "Harry Styles"),
+        ),
+    )
+
+    /** The room's queue, with who added each song; what came with the host's own queue names no one. */
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h1400dp-xxhdpi", application = android.app.Application::class)
+    fun roomQueue() {
+        shoot("together-room-queue") { RoomView(queued, onBack = {}) }
+        compose.onNodeWithText("Up next").assertIsDisplayed()
+        compose.onNodeWithText("Added by Ravi").assertIsDisplayed()
+        compose.onNodeWithText("Added by Meera").assertIsDisplayed()
+        compose.onNodeWithText("As It Was").assertIsDisplayed()
+        compose.onNodeWithText("Added by Asha").assertDoesNotExist()
+    }
+
+    @Test fun addSongsOpensInTheRoom() {
+        shoot("together-room-add") { RoomView(queued, onBack = {}) }
+        compose.onNodeWithText("Search for songs").assertDoesNotExist()
+        compose.onNodeWithText("Add songs").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Search for songs").assertExists()
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        @Suppress("UNCHECKED_CAST")
+        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<android.view.View>
+        val view = views.last()
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(android.graphics.Canvas(bitmap))
+        File("build/screenshots/together-room-add.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Nothing can be sent before the host lets a guest in, so there's no button for it. */
+    @Test fun noAddSongsWhileWaiting() {
+        shoot("together-room-waiting") { RoomView(queued.copy(phase = Together.Phase.Waiting, track = null, queue = emptyList()), onBack = {}) }
+        compose.onNodeWithText("Add songs").assertDoesNotExist()
+    }
+
     /** A new room's first messages arrive once it's open; it stays at its top, on the code and the invite. */
     @Test fun roomOpensAtItsTop() {
         val line = Together.ChatLine("", "Ravi joined", system = true)

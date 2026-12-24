@@ -18,6 +18,8 @@ data class Track(
     val album: String? = null,
     /** For a radio station, the station itself, since its stream isn't looked up by id. */
     val station: Radio.Station? = null,
+    /** Who put it in the room's queue, by name; null for a song that came with the host's own queue. */
+    val by: String? = null,
 ) {
     fun toSong() = Song(videoId = id, title = title, artist = artist, thumbnailUrl = thumb, durationText = length, albumName = album)
 

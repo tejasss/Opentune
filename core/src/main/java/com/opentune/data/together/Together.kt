@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -71,6 +72,8 @@ object Together {
         val open: Boolean = false,
         val chat: List<ChatLine> = emptyList(),
         val track: Track? = null,
+        /** The next songs in the room's queue, in order, with who added each (see [Track.by]). */
+        val queue: List<Track> = emptyList(),
         val hostPrivate: Boolean = false,
         /** A guest who paused for themselves; the room plays on without them. */
         val holding: Boolean = false,
@@ -293,7 +296,8 @@ object Together {
             put("since", System.currentTimeMillis() / 1000 - 10)
         }
         val talk = TalkSink { id, _, cfg, frames, done -> if (!_talkMuted.value) voicePlayer?.talk(id, cfg, frames, done) }
-        session = RoomSession(code, clean, hosting, p, RelayPool(RELAYS, filter), _room, ::notice, main, askToJoin, talk).also { it.start() }
+        session = RoomSession(code, clean, hosting, p, RelayPool(RELAYS, filter), _room, ::notice, main, askToJoin, talk,
+            onQueue = { q -> _room.update { r -> if (r?.code == code) r.copy(queue = q) else r } }).also { it.start() }
     }
 
     fun leave() {

@@ -148,9 +148,10 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   added by stream address, or suggested to Radio Browser. The song on air shows in the player and notification when
   the station sends it. Favourite stations are in Android Auto too.
 - **Listen together.** Start a room and share its code; friends who join
-  hear what you play, in step, each phone streaming the music itself. Guests
-  can add songs to the room's queue and chat, and the host can let everyone
-  play, pause, seek and skip. Pausing without control pauses just for you;
+  hear what you play, in step, each phone streaming the music itself. Everyone
+  can add songs from the room with Add songs (search, played lately, likes and
+  recommendations), and the queue shows who added each one. Guests can chat,
+  and the host can let everyone play, pause, seek and skip. Pausing without control pauses just for you;
   "Catch up" puts you back in step. Rooms run over public Nostr relays with
   no account or server: messages are encrypted with a key from the room
   code and sent as ephemeral events that relays don't keep. Invites open
