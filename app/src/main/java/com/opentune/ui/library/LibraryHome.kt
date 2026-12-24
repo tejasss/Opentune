@@ -2062,7 +2062,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
     var savingOnline by remember { mutableStateOf(false) }
     var choosingPrivacy by remember { mutableStateOf(false) }
     var privateShare by remember { mutableStateOf(false) }
-    if (adding && playlist != null && playlist.spotifyId == null) AddSongsSheet(id, onDismiss = { adding = false })
+    if (adding && playlist != null && playlist.spotifyId == null) AddSongsSheet(id, onDismiss = { adding = false }, actions = actions)
     // Changes made on YouTube Music since, once this page's own have gone.
     val remoteId = playlist?.remoteId
     LaunchedEffect(id, signedIn, remoteId) {
@@ -2079,6 +2079,9 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
     val search = remember(id) { com.opentune.ui.browse.PlaylistSearch() }
     val query = search.query
     val searching = search.open
+    // Songs that suit the playlist, under its own; kept here so scrolling past them doesn't start them over.
+    val recommended = rememberRecommended(id, playlist.name)
+    val preview = rememberPreview(actions)
     var order by remember(id) { mutableStateOf(com.opentune.ui.browse.ListOrder.RECENT) }
     var sortOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -2347,6 +2350,8 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                                 com.opentune.ui.theme.AppLoading()
                             }
+                        } else if (playlist.spotifyId == null && !searching && query.isBlank()) {
+                            recommendedSongs(recommended, id, songs, preview)
                         }
                     }
                 }

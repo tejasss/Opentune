@@ -44,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,11 +55,13 @@ import com.opentune.data.download.DownloadState
 import com.opentune.data.download.Downloads
 import com.opentune.data.history.History
 import com.opentune.data.library.LibraryStore
+import com.opentune.data.library.PlaylistSuggestions
 import com.opentune.data.model.SearchFilter
 import com.opentune.data.model.SearchResult
 import com.opentune.data.model.Song
 import com.opentune.data.model.artworkAt
 import com.opentune.data.model.ROW_ART_PX
+import com.opentune.ui.browse.SongActions
 import com.opentune.ui.components.Artwork
 import com.opentune.ui.components.FloatingCard
 import com.opentune.ui.components.FloatingDialog
@@ -202,18 +206,33 @@ fun AddSongsButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 /**
- * Find songs and put them in the playlist [playlistId]: a search box, and
- * while it's empty, what was played lately. Each song has a + that turns
- * into a check once it's in.
+ * Find songs and put them in the playlist [playlistId]: a search box, and while it's empty,
+ * songs to pick from: what was played lately, what was liked, and songs that suit the
+ * playlist (see [PlaylistSuggestions]). Each song has a + that turns into a check once it's
+ * in, and its cover plays a few seconds of it first. The sheet stays open to add more.
+ *
+ * With [actions], the app's own player is paused while a preview plays and set going again
+ * after, if it was playing.
  */
 @Composable
-fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit) {
+fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit, actions: SongActions? = null) {
     val playlists by LibraryStore.playlists.collectAsState()
     val playlist = playlists.firstOrNull { it.id == playlistId }
     val inList = playlist?.songs?.map { it.videoId }?.toSet().orEmpty()
     val progress by com.opentune.data.spotify.SpotifyPlaylistWrites.progress.collectAsState()
+    val preview = rememberPreview(actions)
+    // What's offered is worked out as the sheet opens and then kept, so a song just added
+    // stays where it was, as a check, instead of the rows shifting under the finger.
+    val opened = remember { inList }
     val records by History.records.collectAsState()
-    val recent = remember(records) { History.recents(records, 20) }
+    val recent = remember(records) { PlaylistSuggestions.played(emptySet()) }
+    val liked = remember { PlaylistSuggestions.liked(inList = opened, also = recent.mapTo(HashSet()) { it.videoId }) }
+    val recommended = rememberRecommended(playlistId, playlist?.name.orEmpty())
+    val own = remember(playlist?.songs) { playlist?.songs?.map { it.toSong() }.orEmpty() }
+    // Recommendations skip what the sections above already show.
+    val shownAbove = remember(recent, liked) { opened + recent.map { it.videoId } + liked.map { it.videoId } }
+    LaunchedEffect(recommended) { recommended.load(own, shownAbove) }
+    val recommendedNow = recommended.visible(shownAbove)
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>?>(null) }
     var searching by remember { mutableStateOf(false) }
@@ -236,6 +255,8 @@ fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit) {
             searchError = com.opentune.ui.friendlyError(e)
         } finally { searching = false }
     }
+    // A search shouldn't keep playing a song that's no longer on the screen.
+    LaunchedEffect(query) { if (query.isNotBlank()) preview.stop() }
     FloatingCard(
         onDismiss = onDismiss,
         title = "Add songs",
@@ -257,27 +278,42 @@ fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit) {
             )
         },
     ) {
-        val list = results ?: recent
+        @Composable
+        fun row(song: Song) = AddRow(
+            song, song.videoId in inList,
+            progress[com.opentune.data.spotify.SpotifyPlaylistWrites.SaveKey(playlistId, song.videoId)],
+            previewing = preview.playing == song.videoId,
+            previewLoading = preview.playing == song.videoId && !preview.sounding,
+            onPreview = { preview.toggle(song) },
+        ) { LibraryStore.addToPlaylist(playlistId, song) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Text(
-                when {
-                    searching -> "Searching…"
-                    results == null -> if (recent.isEmpty()) "Search for songs to add" else "Played lately"
-                    list.isEmpty() -> "Nothing found"
-                    else -> "Songs"
-                },
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            )
             searchError?.let { message ->
                 Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(10.dp))
                 androidx.compose.material3.TextButton(onClick = { attempt++ }) { Text("Retry search") }
             }
-            list.forEach { song ->
-                AddRow(song, song.videoId in inList,
-                    progress[com.opentune.data.spotify.SpotifyPlaylistWrites.SaveKey(playlistId, song.videoId)]) {
-                    LibraryStore.addToPlaylist(playlistId, song)
+            val found = results
+            if (found != null) {
+                SuggestionHeader(if (searching) "Searching…" else if (found.isEmpty()) "Nothing found" else "Songs")
+                found.forEach { row(it) }
+            } else {
+                if (searching) SuggestionHeader("Searching…")
+                if (recent.isNotEmpty()) {
+                    SuggestionHeader("Played lately")
+                    recent.forEach { row(it) }
+                }
+                if (liked.isNotEmpty()) {
+                    SuggestionHeader("From your likes")
+                    liked.forEach { row(it) }
+                }
+                if (recommendedNow.isNotEmpty() || recommended.loading) {
+                    SuggestionHeader("Recommended", subtitle = if (own.isEmpty()) "Based on what you play" else "Based on this playlist") {
+                        RefreshSuggestionsButton(recommended.loading) { recommended.refresh(own, shownAbove) }
+                    }
+                    recommendedNow.forEach { row(it) }
+                    if (recommendedNow.isEmpty()) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { com.opentune.ui.theme.AppLoading() }
+                }
+                if (recent.isEmpty() && liked.isEmpty() && recommendedNow.isEmpty() && !recommended.loading) {
+                    SuggestionHeader("Search for songs to add")
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -285,8 +321,20 @@ fun AddSongsSheet(playlistId: String, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * One song to add: its cover (which, with [onPreview], plays a few seconds of it; [previewing]
+ * while it does, [previewLoading] until it's audible), its title and artist, and a + that adds it.
+ */
 @Composable
-internal fun AddRow(song: Song, added: Boolean, progress: com.opentune.data.spotify.SpotifyPlaylistWrites.SaveProgress? = null, onAdd: () -> Unit) {
+internal fun AddRow(
+    song: Song,
+    added: Boolean,
+    progress: com.opentune.data.spotify.SpotifyPlaylistWrites.SaveProgress? = null,
+    previewing: Boolean = false,
+    previewLoading: Boolean = false,
+    onPreview: (() -> Unit)? = null,
+    onAdd: () -> Unit,
+) {
     val haptics = rememberHaptics()
     val pop by animateFloatAsState(if (added) 1f else 0f, tween(260), label = "added")
     Row(
@@ -294,10 +342,15 @@ internal fun AddRow(song: Song, added: Boolean, progress: com.opentune.data.spot
             .fillMaxWidth()
             .clip(AppShapes.medium)
             .clickable(enabled = !added && progress?.busy != true) { haptics.press(); onAdd() }
+            // Reachable by screen reader too, where the cover's own button is folded into the row.
+            .then(if (onPreview == null) Modifier else Modifier.semantics {
+                customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(if (previewing) "Stop preview" else "Preview") { onPreview(); true })
+            })
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(song.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.size(48.dp), AppShapes.small)
+        if (onPreview == null) Artwork(song.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.size(48.dp), AppShapes.small)
+        else PreviewArtwork(song, previewing, previewLoading, onPreview)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(song.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -325,6 +378,37 @@ internal fun AddRow(song: Song, added: Boolean, progress: com.opentune.data.spot
                 )
             }
         }
+    }
+}
+
+/**
+ * A song's cover with a small play mark on it: tapped, a few seconds of the song play, and
+ * the mark becomes a pause (or a spinner while it loads). Tapping it again stops it.
+ */
+@Composable
+private fun PreviewArtwork(song: Song, previewing: Boolean, loading: Boolean, onPreview: () -> Unit) {
+    val haptics = rememberHaptics()
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(AppShapes.small)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = if (previewing) "Stop preview" else "Preview") {
+                haptics.tick()
+                onPreview()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Artwork(song.thumbnailUrl.artworkAt(ROW_ART_PX), Modifier.matchParentSize(), AppShapes.small)
+        // Dim while it plays so the mark reads on any cover.
+        val dim by animateFloatAsState(if (previewing) 0.5f else 0.28f, tween(160), label = "previewDim")
+        Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = dim)))
+        if (previewing && loading) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = androidx.compose.ui.graphics.Color.White)
+        else Icon(
+            ImageVector.vectorResource(if (previewing) AppIcons.Pause else AppIcons.PlayArrow),
+            if (previewing) "Stop preview" else "Preview",
+            Modifier.size(22.dp),
+            tint = androidx.compose.ui.graphics.Color.White,
+        )
     }
 }
 
