@@ -445,7 +445,9 @@ class PlayerConnection(private val context: Context) {
      * [fromList] says the songs are a playlist, album or other list the user
      * opened, which smart shuffle can be turned on for; false for a radio
      * that only arrives as a list. [smart] shuffles with similar songs
-     * mixed in, slotted into the queue as soon as they are found.
+     * mixed in, slotted into the queue as soon as they are found. With
+     * [smart], [pickedFirst] plays the song at [startIndex] first and shuffles
+     * the rest after it, as for a song picked in a list with shuffle on.
      */
     fun playAll(
         songs: List<Song>,
@@ -455,6 +457,7 @@ class PlayerConnection(private val context: Context) {
         startPositionMs: Long = 0L,
         fromList: Boolean = true,
         smart: Boolean = false,
+        pickedFirst: Boolean = false,
         /**
          * Whether the songs queued by hand here come next, as they do for anything started
          * here. Not for a queue that is another's whole session (a device handing its music
@@ -468,6 +471,7 @@ class PlayerConnection(private val context: Context) {
         // A song picked in a list while shuffle is on plays first, and the rest of the list
         // comes shuffled after it, so shuffle stays on rather than going off with each tap.
         val keepShuffle = !shuffle && !smart && fromList && songs.size > 1 && _shuffleMode.value == ShuffleMode.ON
+        val pickedLeads = keepShuffle || (smart && pickedFirst && songs.size > 1)
         _error.value = null
         _source.value = source
         endSmartShuffle()
@@ -480,7 +484,7 @@ class PlayerConnection(private val context: Context) {
         // have, so the first song plays at once; the picks are slotted in later.
         val list = songs.map { it.copy(queueTier = QueueTier.CONTEXT, queueSource = source) }
         val ordered = when {
-            keepShuffle -> listOf(list[picked]) + QueueEngine.shuffle(list.filterIndexed { i, _ -> i != picked }, Random(seed), listenerProfile()) { it }
+            pickedLeads -> listOf(list[picked]) + QueueEngine.shuffle(list.filterIndexed { i, _ -> i != picked }, Random(seed), listenerProfile()) { it }
             // Artists spread out and songs heard in the last few hours further back (see QueueEngine.shuffle).
             shuffled -> QueueEngine.shuffle(list, Random(seed), listenerProfile()) { it }
             else -> list

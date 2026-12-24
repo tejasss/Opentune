@@ -50,6 +50,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.opentune.ui.browse.playlistSearchResults
+import com.opentune.ui.browse.playPlaylist
 import com.opentune.ui.browse.coverWash
 import com.opentune.ui.browse.dismissPlaylistSearch
 import com.opentune.ui.theme.Icon
@@ -2062,7 +2063,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
     var savingOnline by remember { mutableStateOf(false) }
     var choosingPrivacy by remember { mutableStateOf(false) }
     var privateShare by remember { mutableStateOf(false) }
-    if (adding && playlist != null && playlist.spotifyId == null) AddSongsSheet(id, onDismiss = { adding = false })
+    if (adding && playlist != null && playlist.spotifyId == null) AddSongsSheet(id, onDismiss = { adding = false }, actions = actions)
     // Changes made on YouTube Music since, once this page's own have gone.
     val remoteId = playlist?.remoteId
     LaunchedEffect(id, signedIn, remoteId) {
@@ -2079,6 +2080,9 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
     val search = remember(id) { com.opentune.ui.browse.PlaylistSearch() }
     val query = search.query
     val searching = search.open
+    // Songs that suit the playlist, under its own; kept here so scrolling past them doesn't start them over.
+    val recommended = rememberRecommended(id, playlist.name)
+    val preview = rememberPreview(actions)
     var order by remember(id) { mutableStateOf(com.opentune.ui.browse.ListOrder.RECENT) }
     var sortOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -2294,7 +2298,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                                         enabled = shown.isNotEmpty(),
                                         saved = false,
                                         onPlay = { actions.playAll(shown, 0, false, playlist.name) },
-                                        onShuffle = { actions.playAll(shown, 0, true, playlist.name) },
+                                        onShuffle = { actions.playPlaylist(shown, 0, true, playlist.name) },
                                         onSmartShuffle = { actions.smartShuffle(shown, playlist.name) },
                                         showPause = actions.queueSource == playlist.name && actions.currentVideoId != null && actions.isSounding,
                                         onToggle = if (actions.queueSource == playlist.name && actions.currentVideoId != null) actions.togglePlayPause else null,
@@ -2326,7 +2330,7 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                                 song = song,
                                 onClick = {
                                     val at = allOrdered.indexOf(matching[i])
-                                    actions.playAll(allOrdered.map(songs::get), at.coerceAtLeast(0), false, playlist.name)
+                                    actions.playPlaylist(allOrdered.map(songs::get), at.coerceAtLeast(0), false, playlist.name)
                                 },
                                 modifier = Modifier.animateItem(),
                                 isCurrent = song.videoId == actions.currentVideoId,
@@ -2347,6 +2351,8 @@ fun LocalPlaylistScreen(id: String, contentPadding: PaddingValues, actions: Song
                             Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                                 com.opentune.ui.theme.AppLoading()
                             }
+                        } else if (playlist.spotifyId == null && !searching && query.isBlank()) {
+                            recommendedSongs(recommended, id, songs, preview)
                         }
                     }
                 }

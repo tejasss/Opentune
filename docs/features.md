@@ -221,7 +221,12 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   playlist and album has Download all, which counts its way through and
   ends with a little run of taps.
 - **Add songs to your playlists** from the playlist itself: search, or
-  pick from what you played lately, and tap + on each one.
+  pick from what you played lately, your liked songs and songs that suit
+  the playlist, and tap + on each one; the sheet stays open for the next.
+  Tap a song's cover to hear 20 seconds of it first (what's playing is
+  paused meanwhile and carries on after). Under a playlist's own songs,
+  Recommended songs offers more like them, picked from a few of its songs,
+  from a search for its name and from your taste, with a refresh for others.
 - **Library:** a card for your year so far (minutes, plays, top song and
   artist) that opens your Wrapped, shortcuts to Liked, Downloads, On this
   phone and Replay, your playlists from the app and from YouTube in one
