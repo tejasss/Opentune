@@ -150,6 +150,26 @@ object PlaylistSync {
     }
 
     /**
+     * Puts [songs] into one of the account's own playlists on YouTube Music, for one with no copy
+     * here. A song already in it isn't added twice. [done] says, on the main thread, whether
+     * YouTube Music took them. Carries on if the page that asked has gone.
+     */
+    fun addToAccountPlaylist(playlistId: String, songs: List<Song>, done: (Boolean) -> Unit) {
+        scope.launch {
+            val ok = try {
+                Innertube.addToPlaylist(playlistId, songs.map { it.videoId })
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't add ${songs.size} songs to $playlistId", e)
+                false
+            }
+            withContext(Dispatchers.Main) { done(ok) }
+        }
+    }
+
+    /**
      * Takes [songs] out of one of the account's own playlists on YouTube Music, for one with no
      * copy here: each entry's id is read off the playlist first, as removing needs it.
      */

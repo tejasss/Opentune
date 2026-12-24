@@ -1,5 +1,6 @@
 package com.opentune.ui.browse
 
+import com.opentune.ui.library.recommendedSongs
 import com.opentune.ui.theme.AppShapes
 import androidx.compose.foundation.shape.CircleShape
 
@@ -1120,6 +1121,8 @@ internal fun ListPlayRow(
     onToggle: (() -> Unit)? = null,
     /** This list's queue is still loading: the Play button shows but cannot be pressed again. */
     busy: Boolean = false,
+    /** Whether the save / add button can be pressed: an empty list can still be added to. */
+    saveEnabled: Boolean = enabled,
 ) {
     val colors = MaterialTheme.colorScheme
     if (posterLayout()) {
@@ -1130,7 +1133,7 @@ internal fun ListPlayRow(
             if (onSave != null) PosterRound(
                 if (saved) ImageVector.vectorResource(AppIcons.Check) else ImageVector.vectorResource(AppIcons.Add),
                 actionLabel ?: if (saved) "Remove from library" else "Save to library",
-                enabled = enabled, onClick = onSave,
+                enabled = saveEnabled, onClick = onSave,
             )
         }
         return
@@ -1148,7 +1151,7 @@ internal fun ListPlayRow(
             Text(com.opentune.ui.theme.tr(if (showPause) "Pause" else "Play"), style = MaterialTheme.typography.titleMedium)
         }
         if (onSave != null) Box(
-            Modifier.size(56.dp).pageButtonFace(androidx.compose.foundation.shape.CircleShape, poster = false).clickable(enabled = enabled, onClick = onSave),
+            Modifier.size(56.dp).pageButtonFace(androidx.compose.foundation.shape.CircleShape, poster = false).clickable(enabled = saveEnabled, onClick = onSave),
             contentAlignment = Alignment.Center,
         ) {
             Icon(if (saved) ImageVector.vectorResource(AppIcons.Check) else ImageVector.vectorResource(AppIcons.Add), actionLabel ?: if (saved) "Remove from library" else "Save to library", tint = pageButtonInk())
@@ -1237,7 +1240,7 @@ internal fun rememberAccountSaved(c: com.opentune.data.Collection, own: Boolean)
 
 /** The page's own menu: the list's cover and name, then what can be done with the whole list. */
 @Composable
-private fun ListMoreSheet(c: com.opentune.data.Collection, isAlbum: Boolean, actions: SongActions, onRefresh: () -> Unit, onDismiss: () -> Unit) {
+private fun ListMoreSheet(c: com.opentune.data.Collection, isAlbum: Boolean, actions: SongActions, onRefresh: () -> Unit, onAddSongs: (() -> Unit)?, onDismiss: () -> Unit) {
     val fromList = com.opentune.ui.library.LocalDownloadList.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val savedLists by com.opentune.data.library.LibraryStore.savedLists.collectAsState()
@@ -1274,6 +1277,7 @@ private fun ListMoreSheet(c: com.opentune.data.Collection, isAlbum: Boolean, act
         val close: () -> Unit = { card?.close() ?: onDismiss() }
         Column {
             com.opentune.ui.components.MenuRow(ImageVector.vectorResource(AppIcons.Refresh), "Refresh") { close(); onRefresh() }
+            if (onAddSongs != null) com.opentune.ui.components.MenuRow(ImageVector.vectorResource(AppIcons.PlaylistAdd), "Add songs") { close(); onAddSongs() }
             com.opentune.ui.components.MenuRow(ImageVector.vectorResource(AppIcons.PlaylistPlay), "Play next") { close(); c.songs.asReversed().forEach(actions.playNext) }
             com.opentune.ui.components.MenuRow(ImageVector.vectorResource(AppIcons.QueueMusic), "Add to queue") { close(); c.songs.forEach(actions.addToQueue) }
             com.opentune.ui.components.MenuRow(ImageVector.vectorResource(AppIcons.Download), "Download all") {
@@ -1465,6 +1469,16 @@ fun CollectionScreen(
             pageActions.alsoOnPlay { com.opentune.data.history.ListenedCollections.played(browseId, c.title, c.subtitle, c.thumbnailUrl) }
         } ?: pageActions
     }
+    // One of the account's own playlists: songs can be added to it from here.
+    val signedIn by com.opentune.data.account.AccountStore.signedIn.collectAsState()
+    val canAdd = signedIn && !isAlbum && loaded?.owned == true
+    var addingSongs by remember(browseId) { mutableStateOf(false) }
+    // Songs went in while the sheet was open: the list is read again once it closes.
+    var addedAny by remember(browseId) { mutableStateOf(false) }
+    // Put in from the recommended songs under the list, hidden from them until the list is read again.
+    var addedHere by remember(browseId) { mutableStateOf<Set<String>>(emptySet()) }
+    val recommended = com.opentune.ui.library.rememberRecommended(browseId, loaded?.title.orEmpty())
+    val preview = com.opentune.ui.library.rememberPreview(actions)
     val years = rememberReleaseYears(order, loaded?.songs.orEmpty())
     // The whole list in its order; a search narrows [shown] to matches, but a tapped song plays from [ordered].
     val ordered = remember(loaded, order, removed, years.takeIf { order == ListOrder.RELEASE }) {
@@ -1498,7 +1512,13 @@ fun CollectionScreen(
         seed = if (likes) com.opentune.ui.library.LIKED_SEED else null,
     ) {
         // The page's menu is composed inside the tint, so its sheet wears the page's colours.
-        if (moreOpen && loaded != null) ListMoreSheet(loaded, isAlbum, actions, onRefresh = { loader.reload() }, onDismiss = { moreOpen = false })
+        if (moreOpen && loaded != null) ListMoreSheet(loaded, isAlbum, actions, onRefresh = { loader.reload() }, onAddSongs = if (canAdd) ({ addingSongs = true }) else null, onDismiss = { moreOpen = false })
+        if (addingSongs && loaded != null && canAdd) com.opentune.ui.library.AddSongsToAccountSheet(
+            loaded,
+            onAdded = { addedAny = true },
+            onDismiss = { addingSongs = false; if (addedAny) { addedAny = false; loader.reload() } },
+            actions = actions,
+        )
         // The page's wash is recorded for the glass buttons in its header.
         androidx.compose.runtime.CompositionLocalProvider(com.opentune.ui.components.LocalSongSelection provides selection) { com.opentune.ui.components.PageBackdropScope {
             GlassPage(Modifier.fillMaxSize().dismissPlaylistSearch(search), overlay = {
@@ -1615,7 +1635,7 @@ fun CollectionScreen(
                                             val accountSaved = rememberAccountSaved(c, own != null)
                                             ListPlayRow(
                                                 enabled = c.songs.isNotEmpty(),
-                                                saved = saved || accountSaved.saved,
+                                                saved = !canAdd && (saved || accountSaved.saved),
                                                 onPlay = { actions.playAll(shown.ifEmpty { c.songs }, 0, false, c.title) },
                                                 showPause = actions.queueSource == c.title && actions.currentVideoId != null && actions.isSounding,
                                                 onToggle = if (actions.queueSource == c.title && actions.currentVideoId != null) actions.togglePlayPause else null,
@@ -1623,11 +1643,14 @@ fun CollectionScreen(
                                                 onShuffle = { if (isAlbum) actions.playAll(shown.ifEmpty { c.songs }, 0, true, c.title) else actions.playPlaylist(shown.ifEmpty { c.songs }, 0, true, c.title) },
                                                 onSmartShuffle = { actions.smartShuffle(shown.ifEmpty { c.songs }, c.title) },
                                                 onSave = when {
+                                                    canAdd -> ({ addingSongs = true })
                                                     accountSaved.saved && !saved -> accountSaved.ask
                                                     inAccount && !saved -> null
                                                     else -> ({ com.opentune.data.library.LibraryStore.setSaved(com.opentune.data.library.SavedList(c.browseId, c.title, c.subtitle, c.thumbnailUrl), !saved) })
                                                 },
                                                 modifier = Modifier.fillMaxWidth(),
+                                                actionLabel = if (canAdd) "Add songs" else null,
+                                                saveEnabled = canAdd || c.songs.isNotEmpty(),
                                             )
                                         },
                                     )
@@ -1668,6 +1691,9 @@ fun CollectionScreen(
                                     )
                                 }
                             }
+                            if (c != null && canAdd && ordered.isEmpty() && !searching) item(key = "collection-empty") {
+                                com.opentune.ui.components.MessageState(ImageVector.vectorResource(AppIcons.QueueMusic), "Nothing here yet", Modifier.padding(top = 32.dp), message = "Add songs here, or use Add to playlist in any song's menu.")
+                            }
                             if (shownCount < shown.size) item(key = "collection-more") {
                                 LaunchedEffect(shownCount) {
                                     kotlinx.coroutines.delay(700)
@@ -1675,6 +1701,18 @@ fun CollectionScreen(
                                 }
                                 Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                                     com.opentune.ui.theme.AppLoading()
+                                }
+                            } else if (c != null && canAdd && ordered.isNotEmpty() && !searching && query.isBlank()) {
+                                // Songs that suit the playlist, under its own.
+                                recommendedSongs(recommended, ordered, preview, alsoIn = addedHere) { song ->
+                                    addedHere = addedHere + song.videoId
+                                    com.opentune.data.library.PlaylistSync.addToAccountPlaylist(browseId, listOf(song)) { ok ->
+                                        if (ok) loader.reload()
+                                        else {
+                                            addedHere = addedHere - song.videoId
+                                            com.opentune.data.Pills.error("Couldn't add it to this playlist", context)
+                                        }
+                                    }
                                 }
                             }
 

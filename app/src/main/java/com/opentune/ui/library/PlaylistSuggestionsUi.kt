@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.opentune.data.Pills
-import com.opentune.data.library.LibraryStore
 import com.opentune.data.library.PlaylistSuggestions
 import com.opentune.data.model.Song
 import com.opentune.playback.TrackPreview
@@ -201,11 +200,13 @@ internal fun RefreshSuggestionsButton(busy: Boolean, onClick: () -> Unit) {
  */
 internal fun LazyListScope.recommendedSongs(
     rec: RecommendedSongs,
-    playlistId: String,
     own: List<Song>,
     preview: PreviewState,
+    /** Ids put in since [own] was read, which are in the list too. */
+    alsoIn: Set<String> = emptySet(),
+    onAdd: (Song) -> Unit,
 ) {
-    val inList = own.mapTo(HashSet()) { it.videoId }
+    val inList = own.mapTo(HashSet()) { it.videoId } + alsoIn
     val shown = rec.visible(inList)
     if (shown.isEmpty() && !rec.loading) return
     item(key = "recommended-head") {
@@ -224,7 +225,7 @@ internal fun LazyListScope.recommendedSongs(
                 previewing = preview.playing == song.videoId,
                 previewLoading = preview.playing == song.videoId && !preview.sounding,
                 onPreview = { preview.toggle(song) },
-            ) { LibraryStore.addToPlaylist(playlistId, song) }
+            ) { onAdd(song) }
         }
     }
     if (shown.isEmpty() && rec.loading) item(key = "recommended-loading") {
