@@ -16,8 +16,10 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.foundation.layout.PaddingValues
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import com.opentune.ui.together.TogetherScreen
+import com.opentune.data.together.Channels
 import com.opentune.data.together.Member
 import com.opentune.data.together.RoomCode
 import com.opentune.data.together.Together
@@ -63,6 +65,16 @@ class TogetherScreenshotTest {
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(android.graphics.Canvas(bitmap))
         File(File("build/screenshots").apply { mkdirs() }, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Draws the window on top, which a sheet or a dialog has to itself. */
+    private fun saveTop(name: String) {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<*>
+        val view = views.last() as android.view.View
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(android.graphics.Canvas(bitmap))
+        File("build/screenshots/$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test fun start() = shoot("together-start") { StartRoom(code = null, onBack = {}) }
@@ -129,6 +141,120 @@ class TogetherScreenshotTest {
             ),
         )
         shoot("together-room") { RoomView(room, onBack = {}) }
+    }
+
+    private val queued = Together.Room(
+        code = RoomCode.parse("K7QX-M2PA-9DTE")!!, hosting = false, myName = "Ravi", phase = Together.Phase.Live, relays = 6, myId = "b",
+        members = listOf(Member("a", "Asha", host = true), Member("b", "Ravi"), Member("c", "Meera")), hostName = "Asha",
+        track = Track("4NRXx6U8ABQ", "Blinding Lights", "The Weeknd", by = "Meera"),
+        queue = listOf(
+            Track("aaaaaaaaaaa", "Levitating", "Dua Lipa", by = "Ravi"),
+            Track("bbbbbbbbbbb", "As It Was", "Harry Styles"),
+        ),
+    )
+
+    /** The room's queue, with who added each song; what came with the host's own queue names no one. */
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h1400dp-xxhdpi", application = android.app.Application::class)
+    fun roomQueue() {
+        shoot("together-room-queue") { RoomView(queued, onBack = {}) }
+        compose.onNodeWithText("Up next").assertIsDisplayed()
+        compose.onNodeWithText("Added by Ravi").assertIsDisplayed()
+        compose.onNodeWithText("Added by Meera").assertIsDisplayed()
+        compose.onNodeWithText("As It Was").assertIsDisplayed()
+        compose.onNodeWithText("Added by Asha").assertDoesNotExist()
+    }
+
+    @Test fun addSongsOpensInTheRoom() {
+        shoot("together-room-add") { RoomView(queued, onBack = {}) }
+        compose.onNodeWithText("Search for songs").assertDoesNotExist()
+        compose.onNodeWithText("Add songs").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Search for songs").assertExists()
+        saveTop("together-room-add")
+    }
+
+    /** A host with someone to take over leaves the room to them; ending it for everyone is a second choice. */
+    @Test fun theHostLeavingSaysWhoTakesOver() {
+        val room = queued.copy(hosting = true, myName = "Asha", myId = "a", members = queued.members.map { it.copy(heir = Member.CAN_HOST) })
+        shoot("together-room-leave") { RoomView(room, onBack = {}) }
+        compose.onNodeWithText("End room").assertDoesNotExist()
+        compose.onNodeWithText("Leave room").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("The music plays on, and Ravi hosts from here.").assertExists()
+        compose.onNodeWithText("End it for everyone instead").assertExists()
+        saveTop("together-room-leave")
+    }
+
+    /** With no one able to take over, leaving is ending. */
+    @Test fun aHostAloneEndsTheRoom() {
+        val room = queued.copy(hosting = true, myName = "Asha", myId = "a", members = queued.members.take(1))
+        shoot("together-room-alone") { RoomView(room, onBack = {}) }
+        compose.onNodeWithText("End room").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("End the room?").assertExists()
+    }
+
+    /** Channels to go back to, pinned first, and a name and passphrase for another. */
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h1200dp-xxhdpi", application = android.app.Application::class)
+    fun channels() {
+        Channels.init(ApplicationProvider.getApplicationContext())
+        val (a, b, c) = List(3) { RoomCode.generate() }
+        Channels.visited(a, "Night drive", locked = true, now = 1)
+        Channels.visited(b, "Sunday cooking", now = 2)
+        Channels.visited(c, "Gym", now = 3)
+        Channels.pin(a.raw, true)
+        shoot("together-channels") { StartRoom(code = null, onBack = {}) }
+        compose.onNodeWithContentDescription("Your name").performTextInput("Asha")
+        compose.onNodeWithText("Channels").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        compose.onNodeWithText("Pinned · Passphrase").assertExists()
+        compose.onNodeWithText("Join channel").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Remove Gym from the list").performClick()
+        compose.onNodeWithText("Gym").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Channel name").performTextInput("Road trip")
+        compose.onNodeWithText("Join channel").assertIsEnabled()
+        compose.onNodeWithText("Without a passphrase, anyone who guesses the name can ask to come in.").assertExists()
+        saveTop("together-channels")
+        // A tap on one goes straight in.
+        try {
+            compose.onNodeWithText("Night drive").performClick()
+            compose.waitForIdle()
+            assertEquals(a, Together.room.value?.code)
+        } finally {
+            Together.leave()
+        }
+    }
+
+    @Test fun aChannelsInviteShowsItsName() {
+        val code = Channels.codeFor("Night drive")
+        val link = Links.targetOf(Channels.link(code, "Night drive")) as LinkTarget.Together
+        shoot("together-channel-invite") { TogetherScreen(PaddingValues(), link.code, onBack = {}, channel = link.channel) }
+        compose.onNodeWithText("Night drive").assertExists()
+        compose.onNodeWithText("Join").assertIsEnabled()
+        try {
+            compose.onNodeWithText("Join").performClick()
+            compose.waitForIdle()
+            assertEquals("Night drive", Together.room.value?.channel)
+        } finally {
+            Together.leave()
+        }
+    }
+
+    @Test fun aChannelIsCalledByItsName() {
+        shoot("together-channel") { RoomView(queued.copy(channel = "Night drive"), onBack = {}) }
+        compose.onNodeWithText("Night drive").assertIsDisplayed()
+        compose.onNodeWithText("CHANNEL CODE").assertIsDisplayed()
+        compose.onNodeWithText("Leave channel").assertIsDisplayed()
+    }
+
+    /** Nothing can be sent before the host lets a guest in, so there's no button for it. */
+    @Test fun noAddSongsWhileWaiting() {
+        shoot("together-room-waiting") { RoomView(queued.copy(phase = Together.Phase.Waiting, track = null, queue = emptyList()), onBack = {}) }
+        compose.onNodeWithText("Add songs").assertDoesNotExist()
     }
 
     /** A new room's first messages arrive once it's open; it stays at its top, on the code and the invite. */

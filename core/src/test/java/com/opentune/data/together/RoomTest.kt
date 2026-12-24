@@ -24,11 +24,21 @@ class RoomTest {
             next = listOfNotNull(Track.of(song.copy(videoId = "abcdefghijk", title = "Next"))),
             members = listOf(Member("aa", "Asha", host = true), Member("bb", "Ravi")), open = true,
         )
-        listOf(state, Msg.Hello("Ravi"), Msg.Here("Ravi"), Msg.Bye, Msg.End, Msg.Ping(5), Msg.Pong(5, 9, "bb"), Msg.Ask("seek", 30_000), Msg.Chat("hi"))
+        listOf(state, Msg.Hello("Ravi"), Msg.Here("Ravi"), Msg.Bye, Msg.End, Msg.Ping(5), Msg.Pong(5, 9, "bb"), Msg.Ask("seek", 30_000), Msg.Chat("hi"),
+            state.copy(term = 3, rank = 1, ask = false), Msg.Handover("bb", 4), Msg.Queue("dQw4w9WgXcQ", state.next), Msg.Here("Ravi", Member.HOST_LAST))
             .forEach { assertEquals(it, Msg.decode(Msg.encode(it))) }
         assertTrue(Msg.encode(Msg.Bye).contains("\"t\":\"bye\""))
         assertNull(Msg.decode("""{"t":"something-new"}"""))
         assertEquals(Msg.Chat("hi"), Msg.decode("""{"t":"chat","text":"hi","extra":1}"""))
+    }
+
+    @Test fun aTrackFromAnOlderAppHasNoOneNamed() {
+        val old = """{"t":"state","seq":1,"host":"Asha","next":[{"id":"dQw4w9WgXcQ","title":"T","artist":"A"}]}"""
+        val track = (Msg.decode(old) as Msg.State).next.single()
+        assertNull(track.by)
+        // And a track nobody added says nothing about it, so older apps see what they always have.
+        assertTrue("\"by\"" !in Msg.encode(Msg.Ask("add", track = track)))
+        assertEquals("Ravi", (Msg.decode(Msg.encode(Msg.Ask("add", track = track.copy(by = "Ravi")))) as Msg.Ask).track?.by)
     }
 
     @Test fun onlySongsOtherPhonesCanPlayAreShared() {

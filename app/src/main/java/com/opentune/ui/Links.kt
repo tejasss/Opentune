@@ -25,7 +25,7 @@ sealed interface LinkTarget {
     /** A Spotify playlist, album or song shared to the app, to bring over. */
     data class SpotifyImport(val text: String) : LinkTarget
     /** An invite to a Listen together room. */
-    data class Together(val code: String) : LinkTarget
+    data class Together(val code: String, /** The channel's name, from a channel's link. */ val channel: String? = null) : LinkTarget
     /** An AerTune add link from its website (opentune://add-source?url=...): the install sheet's offer. */
     data class AddSource(val url: String) : LinkTarget
     /** A link adding this phone to the person's devices (see Connect). */
@@ -148,7 +148,7 @@ object Links {
         }
         if (text != null && com.opentune.data.remote.ScannedCode.of(text) == com.opentune.data.remote.ScannedCode.REMOTE) return LinkTarget.TvRemote(text.trim())
         com.opentune.data.connect.ConnectGroup.parse(text)?.let { return LinkTarget.Connect(it.encoded) }
-        com.opentune.data.together.RoomCode.find(text)?.let { return LinkTarget.Together(it.raw) }
+        com.opentune.data.together.RoomCode.find(text)?.let { return LinkTarget.Together(it.raw, com.opentune.data.together.Channels.nameIn(text)) }
         if (text != null && com.opentune.data.spotify.Spotify.looksLikeSpotify(text)) return LinkTarget.SpotifyImport(text)
         parse(text)?.let { return it }
         com.opentune.data.links.MusicLinks.linkIn(text)?.let { return LinkTarget.Elsewhere(it) }

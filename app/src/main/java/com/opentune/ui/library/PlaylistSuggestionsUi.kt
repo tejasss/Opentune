@@ -32,6 +32,7 @@ import androidx.compose.ui.res.vectorResource
 import com.opentune.data.Pills
 import com.opentune.data.library.PlaylistSuggestions
 import com.opentune.data.model.Song
+import com.opentune.data.together.Together
 import com.opentune.playback.TrackPreview
 import com.opentune.ui.browse.SongActions
 import com.opentune.ui.theme.AppIcons
@@ -60,7 +61,9 @@ internal class PreviewState(
 /**
  * A few seconds of a song to hear before adding it (see [TrackPreview]), over whatever is
  * playing: the app's own player is paused while a preview plays and carries on afterwards, if
- * it was playing, and a preview stops when the page or sheet using it goes.
+ * it was playing, and a preview stops when the page or sheet using it goes. In a Listen
+ * together room the music isn't this phone's to pause (a host's pause is everyone's), so there
+ * the preview plays over it, ducked.
  */
 @Composable
 internal fun rememberPreview(actions: SongActions?): PreviewState {
@@ -92,11 +95,12 @@ internal fun rememberPreview(actions: SongActions?): PreviewState {
             if (preview.current.value == song.videoId) preview.stop()
             else {
                 val a = latest.value
-                if (a != null && a.isPlaying && !held[0]) {
+                val inRoom = Together.room.value.let { it != null && it.phase != Together.Phase.Ended }
+                if (!inRoom && a != null && a.isPlaying && !held[0]) {
                     held[0] = true
                     a.togglePlayPause()
                 }
-                preview.start(song)
+                preview.start(song, over = inRoom)
             }
         }, stop = preview::stop)
     }

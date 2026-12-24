@@ -138,6 +138,10 @@ class RelayPool(
     private val _connected = MutableStateFlow(0)
     override val connected: StateFlow<Int> = _connected.asStateFlow()
 
+    /** Any word from any relay counts, an answer to something sent here included. */
+    @Volatile override var heardAt = 0L
+        private set
+
     override fun start() {
         urls.forEach { url -> jobs += scope.launch { keepConnected(url) } }
     }
@@ -148,6 +152,7 @@ class RelayPool(
             val done = kotlinx.coroutines.CompletableDeferred<Unit>()
             val ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    heardAt = System.currentTimeMillis()
                     synchronized(open) { open += url; _connected.value = open.size }
                     backoff = 2_000L
                     webSocket.send(buildJsonArray { add(JsonPrimitive("REQ")); add(JsonPrimitive(SUB)); filters.forEach { add(it) } }.toString())
@@ -172,6 +177,7 @@ class RelayPool(
     }
 
     private fun handle(url: String, text: String) {
+        heardAt = System.currentTimeMillis()
         val msg = runCatching { json.parseToJsonElement(text) as? JsonArray }.getOrNull() ?: return
         when ((msg.getOrNull(0) as? JsonPrimitive)?.contentOrNull) {
             "EVENT" -> {

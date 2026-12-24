@@ -18,6 +18,8 @@ data class Track(
     val album: String? = null,
     /** For a radio station, the station itself, since its stream isn't looked up by id. */
     val station: Radio.Station? = null,
+    /** Who put it in the room's queue, by name; null for a song that came with the host's own queue. */
+    val by: String? = null,
 ) {
     fun toSong() = Song(videoId = id, title = title, artist = artist, thumbnailUrl = thumb, durationText = length, albumName = album)
 
@@ -32,16 +34,30 @@ data class Track(
 }
 
 @Serializable
-data class Member(val id: String, val name: String, val host: Boolean = false)
+data class Member(
+    val id: String,
+    val name: String,
+    val host: Boolean = false,
+    /** Whether this phone can take the room over: [CANT_HOST], [HOST_LAST] or [CAN_HOST]. */
+    val heir: Int = CANT_HOST,
+) {
+    companion object {
+        /** An app from before rooms were handed over; it wouldn't know what to do. */
+        const val CANT_HOST = 0
+        /** Paused for themselves, so the room would go quiet: only when there's no one else. */
+        const val HOST_LAST = 1
+        const val CAN_HOST = 2
+    }
+}
 
 /** Everything said in a room. Sent encrypted; relays never see these. */
 @Serializable
 sealed interface Msg {
     /** A guest arriving, and asking for the room's state. */
-    @Serializable @SerialName("hello") data class Hello(val name: String) : Msg
+    @Serializable @SerialName("hello") data class Hello(val name: String, val heir: Int = Member.CANT_HOST) : Msg
 
     /** A guest still here. */
-    @Serializable @SerialName("here") data class Here(val name: String) : Msg
+    @Serializable @SerialName("here") data class Here(val name: String, val heir: Int = Member.CANT_HOST) : Msg
 
     @Serializable @SerialName("bye") data object Bye : Msg
 
@@ -61,7 +77,30 @@ sealed interface Msg {
         val members: List<Member> = emptyList(),
         /** Guests may control playback, not only add songs. */
         val open: Boolean = false,
+        /** Goes up each time the room changes hands; with two hosts, the higher one is the room's (see [outranks]). */
+        val term: Int = 0,
+        /** The host's place in line when it took over, which settles two taking over at once. */
+        val rank: Int = 0,
+        /** When the host took the room, by its own clock. */
+        val since: Long = 0,
+        /** The channel's name, when the room is one (see [Channels]). */
+        val channel: String? = null,
+        /** Knocking needs approval, so whoever takes over keeps it that way. */
+        val ask: Boolean = true,
     ) : Msg
+
+    /**
+     * More of the room's queue than [State.next] has room for: up to
+     * [QUEUE_MAX] songs following the one with id [after]. Everyone keeps it,
+     * so the queue outlives the host.
+     */
+    @Serializable @SerialName("queue") data class Queue(val after: String? = null, val items: List<Track> = emptyList()) : Msg
+
+    /**
+     * The host leaving, or giving way to another host: [to] has the room from
+     * now on. With [knock], [to]'s room has a key of its own, to knock for.
+     */
+    @Serializable @SerialName("handover") data class Handover(val to: String, val term: Int, val knock: Boolean = false) : Msg
 
     /** The host closed the room. */
     @Serializable @SerialName("end") data object End : Msg
@@ -88,6 +127,14 @@ sealed interface Msg {
     /** The host turning [to] away, or, with [removed], putting them out of the room. */
     @Serializable @SerialName("deny") data class Deny(val to: String, val removed: Boolean = false, val host: String = "") : Msg
 
+    /**
+     * Someone hosting this room, said now and then. Two rooms can start
+     * under one code, each with its own key and so deaf to the other; this
+     * is how their hosts find out. Anyone with the code can say it, so
+     * it's believed only by a host with little to lose (see [RoomSession]).
+     */
+    @Serializable @SerialName("hosting") data class Hosting(val host: String, val term: Int = 0, val rank: Int = 0, val since: Long = 0) : Msg
+
     // ---- In the room, sealed with the room key. ----
 
     /**
@@ -110,11 +157,60 @@ sealed interface Msg {
 
     companion object {
         /** Whether [m] travels in the lobby, under the room code, rather than under the room key. */
-        fun inLobby(m: Msg) = m is Hello || m is Bye || m is Pending || m is Admit || m is Deny || m is End
+        fun inLobby(m: Msg) = m is Hello || m is Bye || m is Pending || m is Admit || m is Deny || m is End || m is Hosting
         val json = Json { classDiscriminator = "t"; ignoreUnknownKeys = true; encodeDefaults = false }
         fun encode(m: Msg) = json.encodeToString(serializer(), m)
         fun decode(s: String): Msg? = runCatching { json.decodeFromString(serializer(), s) }.getOrNull()
     }
+}
+
+/** The longest a channel's name can be. */
+const val CHANNEL_NAME_MAX = 40
+/** How many of the next songs each [Msg.State] carries, and how many a [Msg.Queue] does. */
+internal const val NEXT_MAX = 10
+/** Relays turn away events much over 64 KB; this many songs come to about half that. */
+internal const val QUEUE_MAX = 60
+
+/**
+ * Who takes the room over from [host], first in line first: whoever has been
+ * in longest (the host lists people in the order they came), with those
+ * paused for themselves after everyone else.
+ */
+fun heirs(members: List<Member>, host: String?): List<Member> {
+    val able = members.filter { !it.host && it.id != host && it.heir > Member.CANT_HOST }
+    return able.filter { it.heir >= Member.CAN_HOST } + able.filter { it.heir < Member.CAN_HOST }
+}
+
+/**
+ * One phone's claim to host the room. With two of them, the room is with the
+ * later [term][Msg.State.term], then the one nearer the front of the line,
+ * then whoever has hosted longer, then the lower id. Every phone works out
+ * the same answer from the same messages.
+ */
+internal data class Claim(val term: Int, val rank: Int, val since: Long, val id: String) {
+    infix fun outranks(other: Claim): Boolean = when {
+        term != other.term -> term > other.term
+        rank != other.rank -> rank < other.rank
+        since != other.since -> since < other.since
+        else -> id < other.id
+    }
+}
+
+/**
+ * The songs to follow [playing] in the room, from the host's last [state]
+ * and the longer [queue] kept for this; null when [playing] isn't one of the
+ * room's, so there's nothing to go by.
+ */
+internal fun upcomingAfter(playing: String?, state: Msg.State, queue: Msg.Queue?): List<Track>? {
+    playing ?: return null
+    fun List<Track>.after(id: String?) = indexOfFirst { it.id == id }.let { if (it < 0) null else drop(it + 1) }
+    // The queue may be from a song or two ago; the state says which song it is now.
+    val rest = if (queue == null || state.next.size < NEXT_MAX) emptyList()
+    else if (queue.after == state.track?.id) queue.items
+    else queue.items.after(state.track?.id) ?: queue.items
+    val known = state.next.mapTo(HashSet()) { it.id }
+    val all = state.next + rest.filter { it.id !in known }
+    return if (playing == state.track?.id) all else all.after(playing)
 }
 
 /** How far a guest should be into the song right now, given the host's last [state] and the clock gap. */

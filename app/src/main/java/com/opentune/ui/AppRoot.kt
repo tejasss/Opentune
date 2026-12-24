@@ -495,8 +495,7 @@ fun AppRoot(vm: PlayerViewModel) {
                 }
             }
             is LinkTarget.SpotifyImport -> nav.navigate("import?link=${Uri.encode(link.text)}")
-            is LinkTarget.Together -> { playerOpen = false; nav.navigate("together?code=${link.code}") }
-            is LinkTarget.Together -> { playerOpen = false; nav.navigate("together?code=${link.code}") }
+            is LinkTarget.Together -> { playerOpen = false; nav.navigate("together?code=${link.code}" + link.channel?.let { "&channel=${Uri.encode(it)}" }.orEmpty()) }
             is LinkTarget.AddSource -> addSourceLink = link.url
             is LinkTarget.Connect -> { playerOpen = false; nav.navigate("connect?join=${Uri.encode(link.secret)}") }
             is LinkTarget.TvRemote -> { playerOpen = false; com.opentune.ui.remote.RemoteCodes.pending.value = link.code; nav.navigate("tv-remote") { launchSingleTop = true } }
@@ -984,10 +983,10 @@ fun AppRoot(vm: PlayerViewModel) {
                         }
                         page("radio") { com.opentune.ui.radio.RadioScreen(content, actions, onBack = { nav.popBackStack() }) }
                         page(
-                            "together?code={code}",
-                            arguments = listOf(androidx.navigation.navArgument("code") { nullable = true; defaultValue = null }),
+                            "together?code={code}&channel={channel}",
+                            arguments = listOf("code", "channel").map { androidx.navigation.navArgument(it) { nullable = true; defaultValue = null } },
                         ) { entry ->
-                            com.opentune.ui.together.TogetherScreen(content, entry.arguments?.getString("code"), onBack = { nav.popBackStack() })
+                            com.opentune.ui.together.TogetherScreen(content, entry.arguments?.getString("code"), onBack = { nav.popBackStack() }, channel = entry.arguments?.getString("channel"))
                         }
                         page("server") { ServerScreen(content, actions, serverNav, onBack = { nav.popBackStack() }) }
                         page("telegram") {

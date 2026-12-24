@@ -525,7 +525,7 @@ fun LibraryScreen(contentPadding: PaddingValues, actions: SongActions, nav: Libr
                 ),
                 LibraryShortcut(
                     ImageVector.vectorResource(AppIcons.Groups), "Listen together",
-                    room?.let { if (it.hosting) com.opentune.i18n.Tr.f("Your room · {0} in", it.members.size) else com.opentune.i18n.Tr.f("In {0}'s room", it.hostName ?: com.opentune.i18n.Tr.t("a friend")) }
+                    room?.let { if (!it.channel.isNullOrBlank()) com.opentune.i18n.Tr.f("In {0} · {1}", it.channel.orEmpty(), it.members.size) else if (it.hosting) com.opentune.i18n.Tr.f("Your room · {0} in", it.members.size) else com.opentune.i18n.Tr.f("In {0}'s room", it.hostName ?: com.opentune.i18n.Tr.t("a friend")) }
                         ?: com.opentune.i18n.Tr.t("With friends"),
                     nav.together,
                 ),

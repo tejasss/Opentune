@@ -122,9 +122,12 @@ import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.opentune.data.settings.AppSettings
+import com.opentune.data.together.Channel
+import com.opentune.data.together.Channels
 import com.opentune.data.together.Member
 import com.opentune.data.together.RoomCode
 import com.opentune.data.together.Together
+import com.opentune.data.together.Track
 import com.opentune.ui.KeepChromeOut
 import com.opentune.ui.components.Artwork
 import com.opentune.ui.components.GlassPage
@@ -133,8 +136,11 @@ import com.opentune.ui.components.RowDivider
 import com.opentune.ui.components.SectionHeader
 import com.opentune.ui.components.ToggleRow
 import com.opentune.ui.components.glass
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -145,7 +151,7 @@ import com.opentune.ui.theme.AppIcons
  * what's playing, and chat. [code] fills in the join box, from an invite link.
  */
 @Composable
-fun TogetherScreen(contentPadding: PaddingValues, code: String?, onBack: () -> Unit) {
+fun TogetherScreen(contentPadding: PaddingValues, code: String?, onBack: () -> Unit, channel: String? = null) {
     val room by Together.room.collectAsState()
     val r = room
     var handled by rememberSaveable(code) { mutableStateOf(false) }
@@ -161,11 +167,11 @@ fun TogetherScreen(contentPadding: PaddingValues, code: String?, onBack: () -> U
     if (switchRoom && invite != null) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { switchRoom = false },
-            title = { com.opentune.ui.components.FrostBehind(enabled = !com.opentune.data.settings.AppSettings.ui.collectAsState().value.reduceBlur); Text("Join the invited room?") },
+            title = { com.opentune.ui.components.FrostBehind(enabled = !com.opentune.data.settings.AppSettings.ui.collectAsState().value.reduceBlur); Text(if (channel != null) com.opentune.i18n.Tr.f("Join {0}?", channel) else "Join the invited room?") },
             text = { Text("This leaves your current room.") },
             confirmButton = { androidx.compose.material3.TextButton(onClick = {
                 switchRoom = false
-                Together.join(invite, inviteName.ifBlank { "Listener" })
+                Together.join(invite, inviteName.ifBlank { "Listener" }, channel)
             }) { Text("Join room") } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { switchRoom = false }) { Text("Stay here") } },
         )
@@ -192,7 +198,7 @@ fun TogetherScreen(contentPadding: PaddingValues, code: String?, onBack: () -> U
         StartRoom(code, onBack, contentPadding, opening = opening && r != null, onStart = { name ->
             Together.create(name)
             opening = true
-        })
+        }, channel = channel)
     } else {
         RoomView(r, onBack, contentPadding, openInvite = inviteFor == r.code.raw)
     }
@@ -209,6 +215,8 @@ internal fun StartRoom(
     contentPadding: PaddingValues = PaddingValues(),
     opening: Boolean = false,
     onStart: (name: String) -> Unit = { Together.create(it) },
+    /** The name on a channel's invite link. */
+    channel: String? = null,
 ) {
     val invite = remember(code) { RoomCode.parse(code) }
     var name by rememberSaveable {
@@ -221,9 +229,10 @@ internal fun StartRoom(
     var turnedAway by remember { mutableStateOf(false) }
     val parsed = if (invite != null) invite else CodeEntry.code(typed)
     val canJoin = parsed != null && name.isNotBlank() && !opening
-    val join = { parsed?.let { Together.join(it, name) } }
+    val join = { parsed?.let { Together.join(it, name, channel) } }
     // One task at a time: start a room or join one. An invite opens straight on joining.
-    var joining by rememberSaveable { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf(StartMode.Host) }
+    val inviteIsChannel = invite != null && Channels.isChannel(invite)
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val context = LocalContext.current
     val paste: () -> Unit = {
@@ -242,7 +251,7 @@ internal fun StartRoom(
                 Hero(height = 148.dp)
                 Text(
                     if (invite != null) "Listen with your friends in NepTune. Tap Join when you’re ready."
-                    else "Start a room and friends hear what you play, in step, on their own phones. Or join a friend's room with their code.",
+                    else "Start a room and friends hear what you play, in step, on their own phones. Join a friend's room with their code, or meet in a channel by its name.",
                     style = MaterialTheme.typography.bodyLarge,
                     // Body text at full strength: the grey it had read faint on black.
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
@@ -255,14 +264,21 @@ internal fun StartRoom(
             Column(Modifier.padding(horizontal = 24.dp)) {
                 Spacer(Modifier.height(24.dp))
                 if (invite == null) {
-                    ModeSwitch(joining, onPick = { joining = it }, enabled = !opening)
+                    ModeSwitch(mode, onPick = { mode = it }, enabled = !opening)
                     Spacer(Modifier.height(24.dp))
                 }
                 FieldLabel("Your name")
                 NameField(name, { name = it.take(30) }, enabled = !opening)
                 Spacer(Modifier.height(20.dp))
                 if (invite != null) {
-                    FieldLabel("Room")
+                    FieldLabel(if (inviteIsChannel) "Channel" else "Room")
+                    if (channel != null) Text(
+                        channel,
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
                     Text(
                         invite.pretty,
                         Modifier.fillMaxWidth().roomCard(inset = 0.dp).padding(vertical = 18.dp),
@@ -275,17 +291,19 @@ internal fun StartRoom(
                 } else {
                     val still = AppSettings.ui.collectAsState().value.reduceAnimation
                     AnimatedContent(
-                        joining,
+                        mode,
                         transitionSpec = {
-                            val way = if (targetState) 1 else -1
+                            val way = if (targetState > initialState) 1 else -1
                             if (still) fadeIn(snap()) togetherWith fadeOut(snap())
                             else (fadeIn(tween(200, 60)) + slideInHorizontally(tween(240)) { it / 10 * way }) togetherWith
                                 (fadeOut(tween(120)) + slideOutHorizontally(tween(200)) { -it / 12 * way })
                         },
                         label = "mode",
-                    ) { join_ ->
-                        if (!join_) {
+                    ) { shown ->
+                        if (shown == StartMode.Host) {
                             StartButton(opening = opening, enabled = name.isNotBlank()) { onStart(name) }
+                        } else if (shown == StartMode.Channels) {
+                            ChannelsPane(name)
                         } else Column {
                             Row(Modifier.padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) { FieldLabel("Room code", bottom = 0.dp) }
@@ -343,27 +361,30 @@ internal fun StartRoom(
     }
 }
 
+/** The start page's tasks, in the order they stand in. */
+private enum class StartMode(val label: String) { Host("Host"), Join("Join"), Channels("Channels") }
+
 /**
- * Start a room or join one, as two halves of one control; the lit half slides across.
- * Like a pair of tabs, it shows one task at a time instead of both stacked down the page.
+ * Start a room, join one, or go to a channel, as parts of one control; the lit part slides across.
+ * Like tabs, it shows one task at a time instead of all of them stacked down the page.
  */
 @Composable
-private fun ModeSwitch(joining: Boolean, onPick: (Boolean) -> Unit, enabled: Boolean) {
+private fun ModeSwitch(mode: StartMode, onPick: (StartMode) -> Unit, enabled: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val still = AppSettings.ui.collectAsState().value.reduceAnimation
     val haptics = com.opentune.ui.components.rememberHaptics()
-    val at by animateFloatAsState(if (joining) 1f else 0f, if (still) snap() else spring(dampingRatio = 0.85f, stiffness = 520f), label = "mode")
+    val at by animateFloatAsState(mode.ordinal.toFloat(), if (still) snap() else spring(dampingRatio = 0.85f, stiffness = 520f), label = "mode")
     androidx.compose.foundation.layout.BoxWithConstraints(
         Modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(scheme.surfaceContainerHigh).padding(4.dp),
     ) {
-        val half = maxWidth / 2
+        val part = maxWidth / StartMode.entries.size
         Box(
-            Modifier.width(half).fillMaxHeight().graphicsLayer { translationX = at * half.toPx() }
+            Modifier.width(part).fillMaxHeight().graphicsLayer { translationX = at * part.toPx() }
                 .clip(CircleShape).background(scheme.primary.copy(alpha = 0.18f)),
         )
         Row(Modifier.fillMaxSize()) {
-            listOf(false to "Host", true to "Join").forEach { (side, label) ->
-                val chosen = side == joining
+            StartMode.entries.forEach { side ->
+                val chosen = side == mode
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
                         .clickable(enabled = enabled && !chosen, role = Role.Tab) { haptics.press(); onPick(side) }
@@ -371,7 +392,7 @@ private fun ModeSwitch(joining: Boolean, onPick: (Boolean) -> Unit, enabled: Boo
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        label,
+                        side.label,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (chosen) scheme.primary else scheme.onSurfaceVariant,
@@ -438,7 +459,16 @@ private fun FieldLabel(text: String, bottom: Dp = 8.dp) {
 
 /** A soft rounded field with a person icon; its edge lights up while typing. */
 @Composable
-private fun NameField(name: String, onChange: (String) -> Unit, enabled: Boolean) {
+private fun NameField(
+    name: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    label: String = "Your name",
+    hint: String = "How friends will see you",
+    icon: Int = AppIcons.Person,
+    secret: Boolean = false,
+    onGo: (() -> Unit)? = null,
+) {
     val scheme = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -451,22 +481,119 @@ private fun NameField(name: String, onChange: (String) -> Unit, enabled: Boolean
         interactionSource = interaction,
         textStyle = MaterialTheme.typography.titleMedium.copy(color = scheme.onSurface),
         cursorBrush = SolidColor(scheme.primary),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+        keyboardOptions = if (secret) KeyboardOptions(autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Password, imeAction = ImeAction.Go)
+        else KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Done),
+        keyboardActions = if (onGo != null) KeyboardActions(onGo = { onGo() }) else KeyboardActions.Default,
         modifier = Modifier.fillMaxWidth().height(56.dp)
             .background(scheme.surfaceContainerHigh, shape)
             .border(if (focused) 2.dp else 1.dp, edge, shape)
-            .semantics { contentDescription = "Your name" },
+            .semantics { contentDescription = com.opentune.i18n.Tr.t(label) },
         decorationBox = { field ->
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(ImageVector.vectorResource(AppIcons.Person), null, Modifier.size(22.dp), tint = if (focused) scheme.primary else scheme.onSurfaceVariant)
+                Icon(ImageVector.vectorResource(icon), null, Modifier.size(22.dp), tint = if (focused) scheme.primary else scheme.onSurfaceVariant)
                 Spacer(Modifier.width(12.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (name.isEmpty()) Text("How friends will see you", style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant.copy(alpha = 0.7f))
+                    if (name.isEmpty()) Text(hint, style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant.copy(alpha = 0.7f))
                     field()
                 }
             }
         },
     )
+}
+
+/**
+ * Channels: the ones this phone has been in, to go back to with a tap, and a
+ * name (and passphrase) for another. Says what a channel is and isn't, since
+ * the word promises more than a room with no server behind it can keep.
+ */
+@Composable
+private fun ChannelsPane(myName: String) {
+    val scheme = MaterialTheme.colorScheme
+    val saved by Channels.saved.collectAsState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var title by rememberSaveable { mutableStateOf("") }
+    // Not saved with the page: a passphrase has no business on disk.
+    var pass by remember { mutableStateOf("") }
+    var going by remember { mutableStateOf(false) }
+    val ready = Channels.tidy(title).isNotEmpty() && myName.isNotBlank() && !going
+    val go: () -> Unit = {
+        if (ready) {
+            going = true
+            scope.launch {
+                // Slow on purpose (see Channels.codeFor), so off the main thread.
+                val code = withContext(Dispatchers.Default) { Channels.codeFor(title, pass) }
+                Together.join(code, myName, title, locked = pass.isNotBlank())
+                going = false
+            }
+        }
+    }
+    Column {
+        if (saved.isNotEmpty()) {
+            FieldLabel("Your channels")
+            Column(Modifier.roomCard(inset = 0.dp).padding(vertical = 6.dp)) {
+                saved.forEach { c ->
+                    ChannelRow(c, enabled = myName.isNotBlank() && !going) { c.room?.let { Together.join(it, myName, c.name, c.locked) } }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+        FieldLabel(if (saved.isEmpty()) "Channel name" else "Another channel")
+        NameField(title, { title = it.take(com.opentune.data.together.CHANNEL_NAME_MAX) }, enabled = !going, label = "Channel name", hint = "Night drive", icon = AppIcons.Groups, onGo = go)
+        Spacer(Modifier.height(10.dp))
+        NameField(pass, { pass = it.take(100) }, enabled = !going, label = "Passphrase", hint = "Passphrase, if it has one", icon = AppIcons.Lock, secret = true, onGo = go)
+        Text(
+            if (pass.isBlank()) "Without a passphrase, anyone who guesses the name can ask to come in."
+            else "Everyone types the same one, and comes straight in. The longer it is, the harder to guess.",
+            Modifier.padding(start = 4.dp, top = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = go, enabled = ready, modifier = Modifier.fillMaxWidth().height(56.dp), shape = CircleShape) {
+            if (going) CircularProgressIndicator(Modifier.size(20.dp), color = scheme.onPrimary, strokeWidth = 2.dp)
+            else Text("Join channel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            if (myName.isBlank()) "Add your name above to join"
+            else "A channel is only there while someone is in it. Join an empty one and you open it. Its songs and chat aren't kept.",
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun ChannelRow(c: Channel, enabled: Boolean, onJoin: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Join", onClick = onJoin)
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(ImageVector.vectorResource(if (c.locked) AppIcons.Lock else AppIcons.Groups), null, Modifier.size(22.dp), tint = scheme.onSurfaceVariant)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(c.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (c.pinned || c.locked) Text(
+                if (c.pinned && c.locked) "Pinned · Passphrase" else if (c.pinned) "Pinned" else "Passphrase",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = { Channels.pin(c.code, !c.pinned) }) {
+            Icon(
+                ImageVector.vectorResource(AppIcons.PushPin),
+                com.opentune.i18n.Tr.f(if (c.pinned) "Unpin {0}" else "Pin {0}", c.title),
+                Modifier.size(20.dp),
+                tint = if (c.pinned) scheme.primary else scheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = { Channels.forget(c.code) }) {
+            Icon(ImageVector.vectorResource(AppIcons.Close), com.opentune.i18n.Tr.f("Remove {0} from the list", c.title), Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+        }
+    }
 }
 
 /** Start a room: while the room opens, the button draws in and turns into a spinner. */
@@ -522,6 +649,7 @@ private fun PrivacyNote() {
             AppIcons.Lock to "Music, chat and voice messages are encrypted.",
             AppIcons.Podcasts to "Rooms run over public Nostr relays, which only pass messages along and don't keep them.",
             AppIcons.PhoneAndroid to "Each phone plays the music itself.",
+            AppIcons.Groups to "A room lasts as long as someone is in it. When the host leaves, whoever has been in longest takes over.",
         ).forEach { (icon, line) ->
             Row(verticalAlignment = Alignment.Top) {
                 Icon(ImageVector.vectorResource(icon), null, Modifier.padding(top = 1.dp).size(18.dp), tint = scheme.onSurfaceVariant)
@@ -567,6 +695,7 @@ internal fun RoomView(
     var message by rememberSaveable { mutableStateOf("") }
     var inviting by rememberSaveable(r.code.raw) { mutableStateOf(openInvite) }
     var open by rememberSaveable(r.code.raw) { mutableStateOf(false) }
+    var adding by rememberSaveable(r.code.raw) { mutableStateOf(false) }
     val typing = remember { FocusRequester() }
     val list = rememberLazyListState()
     // The island sits on the dock, and on the keyboard while it's up.
@@ -610,7 +739,8 @@ internal fun RoomView(
     // The room rises into place when it opens.
     val shown = remember(r.code) { Animatable(if (still) 1f else 0f) }
     LaunchedEffect(r.code) { if (!still) shown.animateTo(1f, spring(dampingRatio = 0.9f, stiffness = 240f)) }
-    if (inviting) InviteSheet(r.code, r.hosting, onDismiss = { inviting = false })
+    if (inviting) InviteSheet(r.code, r.hosting, r.channel, onDismiss = { inviting = false })
+    if (adding && r.canAdd) AddToRoom(r, onDismiss = { adding = false })
     val meSpeaking by Together.speaking.collectAsState()
     val speaking = r.talking.toSet() + listOfNotNull(r.myId.takeIf { meSpeaking })
     GlassPage(
@@ -642,9 +772,9 @@ internal fun RoomView(
             state = list,
             contentPadding = listPadding,
         ) {
-            item { PageHeader(if (r.hosting) "Your room" else com.opentune.i18n.Tr.f("{0}'s room", r.hostName ?: com.opentune.i18n.Tr.t("Friend")), onBack = onBack) }
+            item { PageHeader(if (r.channel != null) r.channel!!.ifBlank { com.opentune.i18n.Tr.t("Channel") } else if (r.hosting) "Your room" else com.opentune.i18n.Tr.f("{0}'s room", r.hostName ?: com.opentune.i18n.Tr.t("Friend")), onBack = onBack) }
             item { CodeCard(r, onInvite = { inviting = true }, onCopy = { copyCode(context, r.code) }) }
-            item { NowInRoom(r) }
+            item { NowInRoom(r, onAddSongs = { adding = true }) }
             if (r.holding) {
                 item {
                     Row(
@@ -661,8 +791,12 @@ internal fun RoomView(
                 item { SectionHeader("Asking to join", subtitle = com.opentune.i18n.Tr.f("{0} waiting", r.requests.size)) }
                 items(r.requests.size, key = { "req:" + r.requests[it].id }) { i -> RequestRow(r.requests[i]) }
             }
-            item { SectionHeader("Listening", subtitle = com.opentune.i18n.Tr.f("{0} in the room", r.members.size)) }
-            item { Members(r.members, r.myId, canRemove = r.hosting, speaking = speaking) }
+            if (r.queue.isNotEmpty()) {
+                item { SectionHeader("Up next") }
+                item { UpNext(r.queue) }
+            }
+            item { SectionHeader("Listening", subtitle = com.opentune.i18n.Tr.f(if (r.channel != null) "{0} in the channel" else "{0} in the room", r.members.size)) }
+            item { Members(r.members, r.myId, canRemove = r.hosting, askToJoin = r.askToJoin, speaking = speaking) }
             item { SectionHeader("Settings") }
             item { RoomSettings(r) }
             // The chat comes last, just above the island where you write.
@@ -859,12 +993,12 @@ private fun islandText(r: Together.Room, speaking: Set<String>, open: Boolean, m
     val rest = when {
         message.isNotBlank() && !open -> com.opentune.i18n.Tr.f("Draft: {0}", message)
         open -> if (r.phase == Together.Phase.Live) "Hold the mic to talk, or call" else "Write to the room"
-        others <= 0 && r.hosting && r.phase == Together.Phase.Live -> "Share the code to bring friends in"
+        others <= 0 && r.hosting && r.phase == Together.Phase.Live -> (if (r.channel != null) "Share the channel to bring friends in" else "Share the code to bring friends in")
         else -> "Tap to chat"
     }
     return when {
         r.phase == Together.Phase.Connecting -> "Connecting…" to rest
-        r.phase == Together.Phase.FindingHost -> "Looking for the host…" to rest
+        r.phase == Together.Phase.FindingHost -> (if (r.channel != null) "Seeing who's here…" else "Looking for the host…") to rest
         r.phase == Together.Phase.Waiting -> "Waiting to be let in…" to com.opentune.i18n.Tr.f("{0} has to say yes", r.hostName ?: com.opentune.i18n.Tr.t("The host"))
         r.phase == Together.Phase.LostHost -> "Lost touch with the host" to "Still trying…"
         recording == true -> "You're talking" to "Let go to stop"
@@ -1033,7 +1167,7 @@ private fun CodeCard(r: Together.Room, onInvite: () -> Unit, onCopy: () -> Unit)
         Modifier.padding(vertical = GAP).roomCard().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("ROOM CODE", style = MaterialTheme.typography.labelMedium, letterSpacing = 2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (r.channel != null) "CHANNEL CODE" else "ROOM CODE", style = MaterialTheme.typography.labelMedium, letterSpacing = 2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         Text(r.code.pretty, fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 2.sp, maxLines = 1)
         Spacer(Modifier.height(10.dp))
@@ -1050,17 +1184,43 @@ private fun CodeCard(r: Together.Room, onInvite: () -> Unit, onCopy: () -> Unit)
             }
         }
         Spacer(Modifier.height(8.dp))
-        // Right beside Invite now, so ending everyone's room asks first; leaving or closing doesn't.
+        // Right beside Invite now, so a host's leaving asks first: whether the room goes on
+        // without them, when there's someone to have it, or ends. A guest's doesn't.
         var confirmEnd by remember { mutableStateOf(false) }
-        if (confirmEnd) {
+        val next = if (r.hosting) com.opentune.data.together.heirs(r.members, r.myId).firstOrNull() else null
+        if (confirmEnd && next != null) {
             com.opentune.ui.components.FloatingDialog(
                 onDismissRequest = { confirmEnd = false },
-                title = { Text("End the room?") },
-                text = { Text("Everyone in it stops listening together.") },
-                confirmButton = {
-                    com.opentune.ui.components.SheetButton("End room", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { confirmEnd = false; Together.leave() })
+                title = { Text(if (r.channel != null) "Leave the channel?" else "Leave the room?") },
+                text = {
+                    Column {
+                        Text(com.opentune.i18n.Tr.f("The music plays on, and {0} hosts from here.", next.name))
+                        TextButton(
+                            onClick = { confirmEnd = false; Together.endRoom() },
+                            modifier = Modifier.padding(top = 8.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text("End it for everyone instead") }
+                    }
                 },
-                dismissButton = { com.opentune.ui.components.SheetButton("Keep it", onClick = { confirmEnd = false }, closes = true) },
+                confirmButton = { com.opentune.ui.components.SheetButton("Leave", onClick = { confirmEnd = false; Together.leave() }) },
+                dismissButton = { com.opentune.ui.components.SheetButton("Stay", onClick = { confirmEnd = false }, closes = true) },
+            )
+        } else if (confirmEnd) {
+            com.opentune.ui.components.FloatingDialog(
+                onDismissRequest = { confirmEnd = false },
+                title = { Text(if (r.channel != null) "Leave the channel?" else "End the room?") },
+                text = {
+                    Text(
+                        if (r.channel == null) "Everyone in it stops listening together."
+                        else if (r.members.size > 1) "No one else here can take it over, so it ends for everyone. Join it again any time to start it fresh."
+                        else "You're the only one here, so it ends when you go. Join it again any time to start it fresh.",
+                    )
+                },
+                confirmButton = {
+                    com.opentune.ui.components.SheetButton(if (r.channel != null) "Leave" else "End room", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { confirmEnd = false; Together.endRoom() })
+                },
+                dismissButton = { com.opentune.ui.components.SheetButton(if (r.channel != null) "Stay" else "Keep it", onClick = { confirmEnd = false }, closes = true) },
             )
         }
         TextButton(
@@ -1071,7 +1231,8 @@ private fun CodeCard(r: Together.Room, onInvite: () -> Unit, onCopy: () -> Unit)
             Text(
                 when {
                     r.phase == Together.Phase.Ended -> "Close"
-                    r.hosting -> "End room"
+                    r.channel != null -> "Leave channel"
+                    r.hosting && next == null -> "End room"
                     else -> "Leave room"
                 },
             )
@@ -1090,7 +1251,7 @@ private fun LiveStatus(r: Together.Room) {
     val scheme = MaterialTheme.colorScheme
     val (text, busy) = when (r.phase) {
         Together.Phase.Connecting -> "Connecting…" to true
-        Together.Phase.FindingHost -> "Looking for the host…" to true
+        Together.Phase.FindingHost -> (if (r.channel != null) "Seeing who's here…" else "Looking for the host…") to true
         Together.Phase.Waiting -> com.opentune.i18n.Tr.f("Waiting for {0} to let you in…", r.hostName ?: com.opentune.i18n.Tr.t("the host")) to true
         Together.Phase.Live -> (if (r.hosting) com.opentune.i18n.Tr.f("Live · {0} joined", r.members.size - 1) else com.opentune.i18n.Tr.f("In step with {0}", r.hostName ?: com.opentune.i18n.Tr.t("the host"))) to false
         Together.Phase.LostHost -> "Lost touch with the host. Still trying…" to true
@@ -1130,8 +1291,60 @@ private fun LiveStatus(r: Together.Room) {
 
 private val LIVE = Color(0xFF4CAF50)
 
+/** Whether songs can go to the room now: always for its host, and for a guest once in step. */
+private val Together.Room.canAdd get() = phase == Together.Phase.Live || hosting && phase != Together.Phase.Ended
+
+/** The Add songs sheet, putting songs in the room's queue. */
 @Composable
-private fun NowInRoom(r: Together.Room) {
+private fun AddToRoom(r: Together.Room, onDismiss: () -> Unit) {
+    // A song sent shows as added at once, not after the trip to the host and back.
+    var sent by rememberSaveable(r.code.raw) { mutableStateOf(emptyList<String>()) }
+    val playNow by Together.picksPlayNow.collectAsState()
+    val coming = listOfNotNull(r.track) + r.queue
+    com.opentune.ui.library.AddSongsCard(
+        key = r.code.raw,
+        name = "",
+        inList = coming.mapTo(HashSet()) { it.id } + sent,
+        own = coming.map { it.toSong() },
+        progressOf = { null },
+        onAdd = { song -> if (Together.suggest(song)) sent = sent + song.videoId },
+        onDismiss = onDismiss,
+        basedOn = "Based on what the room is playing",
+        addLabel = if (!r.hosting && r.open && playNow) "Play for everyone" else "Add to the room's queue",
+        // Songs only on this phone can't be heard by the others.
+        accepts = { Track.of(it) != null },
+    )
+}
+
+/** The next songs in the room, with who added each; one from the host's own queue says only its artist. */
+@Composable
+private fun UpNext(queue: List<Track>) {
+    Column(Modifier.padding(vertical = GAP).roomCard().padding(vertical = 6.dp)) {
+        queue.forEach { t ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Artwork(t.thumb, Modifier.size(44.dp), AppShapes.small)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    t.by?.let { AddedBy(it) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddedBy(name: String) = Text(
+    com.opentune.i18n.Tr.f("Added by {0}", name),
+    style = MaterialTheme.typography.labelMedium,
+    color = MaterialTheme.colorScheme.primary,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+private fun NowInRoom(r: Together.Room, onAddSongs: () -> Unit) {
     val t = r.track
     Column(Modifier.padding(vertical = GAP).roomCard().padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1150,6 +1363,7 @@ private fun NowInRoom(r: Together.Room) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (t != null) Text(t.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                t?.by?.let { AddedBy(it) }
             }
         }
         AnimatedVisibility(r.hosting && t == null && !r.hostPrivate) {
@@ -1160,9 +1374,14 @@ private fun NowInRoom(r: Together.Room) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (r.canAdd) {
+            FilledTonalButton(onClick = onAddSongs, Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp)) {
+                Icon(ImageVector.vectorResource(AppIcons.PlaylistAdd), null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Add songs")
+            }
+        }
         if (!r.hosting) {
             Text(
-                "Add songs from any song's menu with Add to queue: they go to the room.",
+                "Any song you pick elsewhere in the app goes to the room too.",
                 Modifier.padding(top = 10.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1203,7 +1422,7 @@ private fun RoomSettings(r: Together.Room) {
 }
 
 @Composable
-private fun Members(members: List<Member>, myId: String?, canRemove: Boolean, speaking: Set<String> = emptySet()) {
+private fun Members(members: List<Member>, myId: String?, canRemove: Boolean, askToJoin: Boolean, speaking: Set<String> = emptySet()) {
     var removing by remember { mutableStateOf<Member?>(null) }
     val still = AppSettings.ui.collectAsState().value.reduceAnimation
     // Room around each avatar for its speaking ring.
@@ -1241,7 +1460,10 @@ private fun Members(members: List<Member>, myId: String?, canRemove: Boolean, sp
         com.opentune.ui.components.FloatingDialog(
             onDismissRequest = { removing = null },
             title = { Text(com.opentune.i18n.Tr.f("Remove {0}?", m.name)) },
-            text = { Text("They leave the room, and the room moves to a new key, so their phone can't follow along or read the chat any more.") },
+            text = { Text(
+                    if (askToJoin) "They leave the room, and the room moves to a new key, so their phone can't follow along or read the chat any more. They can ask to come back in."
+                    else "They leave the room, but nothing stops them coming straight back while people don't have to ask to join. Turn on Ask before letting people in first.",
+                ) },
             confirmButton = { com.opentune.ui.components.SheetButton("Remove", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { Together.remove(m.id); removing = null }) },
             dismissButton = { com.opentune.ui.components.SheetButton("Cancel", onClick = { removing = null }, closes = true) },
         )

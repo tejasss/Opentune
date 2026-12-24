@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.model.Song
 import com.opentune.data.model.durationMillis
+import com.opentune.data.together.Focus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,8 +29,10 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * It starts a little way in, where a song has usually got going, and ends by
  * itself after [PREVIEW_MS] with a short fade. One song at a time: starting
- * another stops the first. It asks for no audio focus, so whoever uses this
- * pauses the main player first and carries on afterwards.
+ * another stops the first. By itself it asks for no audio focus, so whoever
+ * uses this pauses the main player first and carries on afterwards. Where the
+ * music mustn't stop (in a Listen together room, where pausing could pause
+ * everyone), it plays over it instead, with the music ducked.
  *
  * Main thread only.
  */
@@ -40,6 +43,8 @@ class TrackPreview(context: Context, private val onFailed: (Song) -> Unit = {}) 
     private val sources by lazy { SongSources(app) }
     private var player: ExoPlayer? = null
     private var song: Song? = null
+    private val duck by lazy { Focus(app) }
+    private var ducking = false
 
     private val _current = MutableStateFlow<String?>(null)
     /** The id of the song being previewed, from the moment it's asked for until it's over. */
@@ -64,10 +69,11 @@ class TrackPreview(context: Context, private val onFailed: (Song) -> Unit = {}) 
     }
     private var endsAt = 0L
 
-    /** Starts [song], first stopping whatever was playing. */
-    fun start(song: Song) {
+    /** Starts [song], first stopping whatever was playing; [over] the music, ducking it, or with it already paused. */
+    fun start(song: Song, over: Boolean = false) {
         stop()
         this.song = song
+        if (over) { ducking = true; duck.take() }
         _current.value = song.videoId
         val p = try {
             ExoPlayer.Builder(app)
@@ -119,6 +125,7 @@ class TrackPreview(context: Context, private val onFailed: (Song) -> Unit = {}) 
         player?.release()
         player = null
         song = null
+        if (ducking) { ducking = false; duck.drop() }
         _sounding.value = false
         _current.value = null
     }

@@ -63,16 +63,22 @@ import com.opentune.ui.theme.AppIcons
  * the code beside it, for someone in the same room to scan or type.
  */
 @Composable
-internal fun InviteSheet(code: RoomCode, hosting: Boolean, onDismiss: () -> Unit) {
+internal fun InviteSheet(code: RoomCode, hosting: Boolean, channel: String? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    FloatingCard(onDismiss = onDismiss, title = if (hosting) "Invite friends to your room" else "Invite friends to this room") {
+    FloatingCard(onDismiss = onDismiss, title = if (channel != null) "Invite friends to this channel" else if (hosting) "Invite friends to your room" else "Invite friends to this room") {
         Column(Modifier.padding(horizontal = 4.dp)) {
             SheetButton(
                 "Share link",
-                onClick = { shareRoom(context, code) },
+                onClick = { shareRoom(context, code, channel) },
                 tone = SheetTone.Primary,
                 icon = ImageVector.vectorResource(AppIcons.Link),
                 modifier = Modifier.heightIn(min = 56.dp),
+            )
+            if (channel != null) Text(
+                "The link and the code open the channel by themselves, without its passphrase if it has one. Share them only with people you'd let in.",
+                Modifier.padding(horizontal = 4.dp).padding(top = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
             Row(
@@ -194,8 +200,12 @@ internal fun readBack(qr: QrModules, scale: Int = 4, quiet: Int = 4): String? {
 }
 
 /** Opens the share sheet with the room's link and code. */
-internal fun shareRoom(context: Context, code: RoomCode) {
-    val text = com.opentune.i18n.Tr.f("Listen with me on NepTune. Room code: {0}\n{1}", code.pretty, code.link)
+internal fun shareRoom(context: Context, code: RoomCode, channel: String? = null) {
+    // The web link is the one other apps make tappable; the app's own carries the channel's name.
+    val text = if (channel != null) com.opentune.i18n.Tr.f(
+        "Listen with me in {0} on NepTune. Channel code: {1}\n{2}\n{3}",
+        channel.ifBlank { com.opentune.i18n.Tr.t("our channel") }, code.pretty, code.link, com.opentune.data.together.Channels.link(code, channel),
+    ) else com.opentune.i18n.Tr.f("Listen with me on NepTune. Room code: {0}\n{1}", code.pretty, code.link)
     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Invite to your room"))
 }
 

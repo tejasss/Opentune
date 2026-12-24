@@ -373,10 +373,11 @@ class VoicePlayer(context: Context) {
 }
 
 /**
- * Ducks other audio (the music) while a voice records or plays. Counted, so
- * the music comes back only when the last voice playing has finished.
+ * Ducks other audio (the music) while something plays or records over it: a
+ * voice, or a song's preview in a room. Counted, so the music comes back only
+ * when the last of them has finished.
  */
-private class Focus(context: Context) {
+internal class Focus(context: Context) {
     private val am = context.getSystemService(AudioManager::class.java)
     private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())

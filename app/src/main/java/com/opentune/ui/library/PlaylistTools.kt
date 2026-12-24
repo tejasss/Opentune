@@ -265,14 +265,20 @@ internal fun AddSongsCard(
     onAdd: (Song) -> Unit,
     onDismiss: () -> Unit,
     actions: SongActions? = null,
+    /** What the recommendations go by, said under their heading, when [own] has songs in it. */
+    basedOn: String = "Based on this playlist",
+    /** What a song's + does, for a screen reader. */
+    addLabel: String = "Add to playlist",
+    /** Whether a song can be added here at all; the rest aren't offered. */
+    accepts: (Song) -> Boolean = { true },
 ) {
     val preview = rememberPreview(actions)
     // What's offered is worked out as the sheet opens and then kept, so a song just added
     // stays where it was, as a check, instead of the rows shifting under the finger.
     val opened = remember { inList }
     val records by History.records.collectAsState()
-    val recent = remember(records) { PlaylistSuggestions.played(emptySet()) }
-    val liked = remember { PlaylistSuggestions.liked(inList = opened, also = recent.mapTo(HashSet()) { it.videoId }) }
+    val recent = remember(records) { PlaylistSuggestions.played(emptySet()).filter(accepts) }
+    val liked = remember { PlaylistSuggestions.liked(inList = opened, also = recent.mapTo(HashSet()) { it.videoId }).filter(accepts) }
     val recommended = rememberRecommended(key, name)
     // Recommendations skip what the sections above already show.
     val shownAbove = remember(recent, liked) { opened + recent.map { it.videoId } + liked.map { it.videoId } }
@@ -330,6 +336,7 @@ internal fun AddSongsCard(
             previewing = preview.playing == song.videoId,
             previewLoading = preview.playing == song.videoId && !preview.sounding,
             onPreview = { preview.toggle(song) },
+            addLabel = addLabel,
         ) { onAdd(song) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             searchError?.let { message ->
@@ -351,7 +358,7 @@ internal fun AddSongsCard(
                     liked.forEach { row(it) }
                 }
                 if (recommendedNow.isNotEmpty() || recommended.loading) {
-                    SuggestionHeader("Recommended", subtitle = if (own.isEmpty()) "Based on what you play" else "Based on this playlist") {
+                    SuggestionHeader("Recommended", subtitle = if (own.isEmpty()) "Based on what you play" else basedOn) {
                         RefreshSuggestionsButton(recommended.loading) { recommended.refresh(own, shownAbove) }
                     }
                     recommendedNow.forEach { row(it) }
@@ -378,6 +385,7 @@ internal fun AddRow(
     previewing: Boolean = false,
     previewLoading: Boolean = false,
     onPreview: (() -> Unit)? = null,
+    addLabel: String = "Add to playlist",
     onAdd: () -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -417,7 +425,7 @@ internal fun AddRow(
             } else AnimatedContent(added, transitionSpec = { (fadeIn(tween(180)) + scaleIn(tween(220), 0.6f)) togetherWith fadeOut(tween(120)) }, label = "addIcon") { a ->
                 Icon(
                     if (a) ImageVector.vectorResource(AppIcons.Check) else ImageVector.vectorResource(AppIcons.Add),
-                    if (a) "Added" else if (progress?.failed == true) "Retry adding to playlist" else "Add to playlist",
+                    if (a) "Added" else if (progress?.failed == true) "Retry adding to playlist" else addLabel,
                     tint = if (a) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )

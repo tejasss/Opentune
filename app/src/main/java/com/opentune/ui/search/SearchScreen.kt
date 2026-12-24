@@ -312,7 +312,7 @@ private fun OpenLinkRow(target: com.opentune.ui.LinkTarget, text: String, onOpen
         target is com.opentune.ui.LinkTarget.Resolve || target is com.opentune.ui.LinkTarget.Browse -> "Open this page" to "A playlist, podcast, album or channel"
         target is com.opentune.ui.LinkTarget.Elsewhere -> "Find this song" to "From another music service"
         target is com.opentune.ui.LinkTarget.SpotifyImport -> "Bring this over from Spotify" to "Opens the import"
-        target is com.opentune.ui.LinkTarget.Together -> "Join this room" to "Listen together"
+        target is com.opentune.ui.LinkTarget.Together -> (if (target.channel != null) "Join this channel" else "Join this room") to (target.channel ?: "Listen together")
         else -> "Open this link" to text
     }
     androidx.compose.material3.Surface(
