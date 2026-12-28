@@ -1416,7 +1416,7 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_LIKE -> player.currentMediaItem?.toSong()?.let { song ->
                     LibraryStore.setLiked(song, !LibraryStore.isLiked(song.videoId))
                 }
-                ACTION_SHUFFLE -> player.shuffleModeEnabled = !player.shuffleModeEnabled
+                ACTION_SHUFFLE -> UpcomingShuffle.toggle(player)
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             refreshButtons()
@@ -1519,11 +1519,15 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Whether the media buttons last showed shuffle on. */
+    private var shuffleShown = false
+
     /** Like (heart) and Shuffle, as the notification and Android Auto show them now. */
     private fun mediaButtons(): List<CommandButton> {
         val player = mediaSession?.player
         val liked = player?.currentMediaItem?.mediaId?.let(LibraryStore::isLiked) == true
-        val shuffle = player?.shuffleModeEnabled == true
+        val shuffle = player != null && UpcomingShuffle.isOn(player)
+        shuffleShown = shuffle
         return listOf(
             CommandButton.Builder(if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
                 .setDisplayName(com.opentune.i18n.Tr.t(if (liked) "Remove from Liked" else "Like"))
@@ -1550,7 +1554,9 @@ class PlaybackService : MediaLibraryService() {
         if (intent?.action != PlaySongs.ACTION) return handled
         val player = mediaSession?.player ?: return handled
         val songs = if (intent.getStringExtra(PlaySongs.EXTRA_LIST) == PlaySongs.LIST_LIKED) {
-            LibraryStore.liked.value.shuffled().take(MAX_SENT_SONGS).map { it.toSong() }
+            // A new queue: nothing from a shuffle of the last one to put back.
+            ShuffleMemory.before = null
+            LibraryStore.liked.value.map { it.toSong() }.shuffledForListener().take(MAX_SENT_SONGS)
         } else {
             val ids = intent.getStringArrayExtra(PlaySongs.EXTRA_IDS).orEmpty()
             val titles = intent.getStringArrayExtra(PlaySongs.EXTRA_TITLES).orEmpty()
@@ -1597,7 +1603,9 @@ class PlaybackService : MediaLibraryService() {
                 // Songs added after the current one started (radio, Play next) get readied too.
                 prefetchAhead()
             }
-            if (events.containsAny(
+            // The app's shuffle reorders the queue rather than set a mode, so it shows as a queue change.
+            val shuffleChanged = events.contains(Player.EVENT_TIMELINE_CHANGED) && UpcomingShuffle.isOn(player) != shuffleShown
+            if (shuffleChanged || events.containsAny(
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                     Player.EVENT_IS_PLAYING_CHANGED,

@@ -162,7 +162,7 @@ class CarLibrary(private val context: Context) {
     private suspend fun voice(query: String): MediaSession.MediaItemsWithStartPosition {
         val songs = if (query.isBlank()) {
             // "Play music": what was played lately, or the liked songs.
-            History.recents(History.records.value, MAX_SONGS).ifEmpty { LibraryStore.liked.value.map { it.toSong() } }.shuffled()
+            History.recents(History.records.value, MAX_SONGS).ifEmpty { LibraryStore.liked.value.map { it.toSong() } }.shuffledForListener()
         } else {
             // The mixed search leads with YouTube's best match; songs only if it has none.
             MusicRepository.search(query, SearchFilter.ALL).firstNotNullOfOrNull(::songOf)?.let(::listOf)

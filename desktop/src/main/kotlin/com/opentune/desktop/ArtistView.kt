@@ -69,6 +69,7 @@ import com.opentune.data.innertube.InnertubeParser
 import com.opentune.data.model.ArtistPage
 import com.opentune.data.model.ShelfItem
 import com.opentune.data.settings.AppSettings
+import com.opentune.desktop.reco.shuffledForListener
 
 /**
  * An artist's page: their photo across the top (Apple Music's when it has
@@ -142,7 +143,7 @@ internal fun ArtistView(item: ShelfItem, onOpen: (ShelfItem) -> Unit) {
                     }
                     // Shuffle · Play · Radio, as the web's artist page has them.
                     Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RoundButton(Glyph.Shuffle, "Shuffle $name", 48.dp, solid = false, enabled = songs.isNotEmpty()) { Player.playAll(songs.shuffled(), 0) }
+                        RoundButton(Glyph.Shuffle, "Shuffle $name", 48.dp, solid = false, enabled = songs.isNotEmpty()) { Player.playAll(songs.shuffledForListener(), 0) }
                         RoundButton(Glyph.Play, "Play $name", 62.dp, solid = true, enabled = songs.isNotEmpty()) { Player.playAll(songs, 0) }
                         // A radio from the artist's best-known song: their music and music like it.
                         RoundButton(Glyph.Radio, "$name radio", 48.dp, solid = false, enabled = songs.isNotEmpty()) {

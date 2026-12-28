@@ -2,6 +2,8 @@ package com.opentune.desktop.reco
 
 import com.opentune.data.model.QueueTier
 import com.opentune.data.model.Song
+import com.opentune.playback.ShuffleOrder
+import com.opentune.playback.ShuffleRecall
 import kotlin.random.Random
 
 /**
@@ -176,58 +178,31 @@ object QueueEngine {
     }
 
     /**
-     * A shuffled order for [songs] that doesn't bunch artists: each artist's songs are spread
-     * evenly through the list from a random start, with a little jitter so it doesn't feel
-     * like a pattern. With a [profile], what the listener does with each song moves it: songs
-     * heard in the last few hours and songs they usually skip go further back, songs they play
-     * again and again come a little sooner. Then, where how the songs sound is known, a song
-     * that would jar after the one before swaps with its neighbour when that flows better.
+     * A shuffled order for [songs] (see [ShuffleOrder]): artists, albums and films spread out,
+     * and, where how the songs sound is known, an easy run from one to the next. With a
+     * [profile], what the listener does with each song moves it: songs heard in the last few
+     * hours and songs they usually skip go further back, songs they play again and again come a
+     * little sooner. With a [recall], what the last shuffles opened with waits its turn.
      * Different every time, by [random].
      */
-    fun <T> shuffle(songs: List<T>, random: Random, profile: ListenerProfile?, song: (T) -> Song): List<T> {
+    fun <T> shuffle(songs: List<T>, random: Random, profile: ListenerProfile?, recall: ShuffleRecall? = null, song: (T) -> Song): List<T> {
         if (songs.size < 2) return songs
         fun push(item: T): Double {
-            val p = profile ?: return 0.0
             val id = song(item).videoId
+            val opened = recall?.push(id) ?: 0.0
+            val p = profile ?: return opened
             val affinity = p.songAffinity(id)
-            return p.fatigue(id) * FATIGUE_PUSH +
+            return opened + p.fatigue(id) * FATIGUE_PUSH +
                 (if (affinity < 0) -affinity * SKIPPED_PUSH else -affinity * LOVED_PULL) -
                 p.repeats(id) * LOVED_PULL
         }
-        val placed = songs.groupBy { artistOf(song(it)) }.values.flatMap { group ->
-            val n = group.size
-            val start = random.nextDouble() / n
-            group.shuffled(random)
-                .sortedBy(::push)
-                .mapIndexed { i, item ->
-                    val jitter = (random.nextDouble() - 0.5) * 0.2 / n
-                    item to (start + i.toDouble() / n + jitter + push(item))
-                }
-        }
-        val spread = spaced(placed.sortedBy { it.second }.map { it.first }) { artistOf(song(it)) }
-        return if (profile == null) spread else smoothed(spread, { artistOf(song(it)) }) { profile.traits(song(it).videoId) }
-    }
-
-    /**
-     * [ordered] with jarring steps eased: where going from one song to the next is rough (see
-     * [SongTraits.roughness]) and swapping the second with the one after it makes the three
-     * flow better, without putting an artist next to itself, they swap. One pass, so the order
-     * stays mostly as it was.
-     */
-    internal fun <T> smoothed(ordered: List<T>, key: (T) -> String, traits: (T) -> SongTraits?): List<T> {
-        if (ordered.size < 3) return ordered
-        val out = ordered.toMutableList()
-        fun rough(a: Int, b: Int) = if (a < 0 || b >= out.size) 0.0 else SongTraits.roughness(traits(out[a]), traits(out[b]))
-        fun sameArtist(a: Int, b: Int) = a >= 0 && b < out.size && key(out[a]) == key(out[b])
-        for (i in 1 until out.size - 1) {
-            if (rough(i - 1, i) < JARRING) continue
-            val now = rough(i - 1, i) + rough(i, i + 1) + rough(i + 1, i + 2)
-            java.util.Collections.swap(out, i, i + 1)
-            val swapped = rough(i - 1, i) + rough(i, i + 1) + rough(i + 1, i + 2)
-            val clash = sameArtist(i - 1, i) || sameArtist(i, i + 1) || sameArtist(i + 1, i + 2)
-            if (swapped >= now - 0.05 || clash) java.util.Collections.swap(out, i, i + 1)
-        }
-        return out
+        val order = ShuffleOrder.arrange(
+            songs, random, song, ::push,
+            roughness = { a, b -> if (profile == null) 0.0 else SongTraits.roughness(profile.traits(song(a).videoId), profile.traits(song(b).videoId)) },
+            energy = { profile?.traits(song(it).videoId)?.energy },
+        )
+        recall?.opened(order.map { song(it).videoId })
+        return order
     }
 
     /** [ordered] with a song that would follow its own artist moved to the next place where it doesn't. */
@@ -260,8 +235,6 @@ object QueueEngine {
     private const val LOVED_PULL = 0.08
     /** How much of its score a song can lose for following the one before it roughly. */
     private const val TRANSITION = 0.12
-    /** Rougher than this, a step is worth easing in a shuffle. */
-    private const val JARRING = 0.55
     /** How much the other seeds' radios count against the first one's. */
     private const val OTHER_SEED_WEIGHT = 0.6
     private const val AGREE_BONUS = 0.25
@@ -271,3 +244,7 @@ object QueueEngine {
     private fun artistOf(song: Song) = ListeningSession.artistKey(song.artist).ifEmpty { "#" + song.videoId }
     private fun albumOf(song: Song) = (song.albumId ?: song.albumName?.lowercase())?.takeIf { it.isNotBlank() }
 }
+
+/** [this] shuffled for the listener (see [QueueEngine.shuffle]), for where a whole list is shuffled before it's played. */
+fun List<Song>.shuffledForListener(): List<Song> =
+    QueueEngine.shuffle(this, Random.Default, Recommender.profile(), ShuffleRecall.shared) { it }

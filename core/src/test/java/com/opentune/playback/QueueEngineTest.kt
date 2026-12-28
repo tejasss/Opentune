@@ -134,17 +134,6 @@ class QueueEngineTest {
         assertTrue(skipPlace / 40.0 > 10)
     }
 
-    @Test fun aJarringStepIsEasedBySwappingNeighbours() {
-        val calm = SongTraits(bpm = 80f, energy = 0.2f)
-        val loud = SongTraits(bpm = 140f, energy = 0.95f)
-        val t = mapOf("c1" to calm, "l1" to loud, "c2" to calm, "l2" to loud)
-        val ordered = listOf(song("c1", "A"), song("l1", "B"), song("c2", "C"), song("l2", "D"))
-        val out = QueueEngine.smoothed(ordered, { it.artist }) { t[it.videoId] }
-        assertEquals(listOf("c1", "c2", "l1", "l2"), out.map { it.videoId })
-        // Unknown songs stay as they are.
-        assertEquals(ordered, QueueEngine.smoothed(ordered, { it.artist }) { null })
-    }
-
     @Test fun smartShufflePicksGoAfterTheirSeedWithListSongsBetween() {
         val list = (1..10).map { song("l$it", "L$it", tier = QueueTier.CONTEXT) }
         val picks = listOf(song("p1", "P1") to "l3", song("p2", "P2") to "l1", song("l5", "L5") to "l2")

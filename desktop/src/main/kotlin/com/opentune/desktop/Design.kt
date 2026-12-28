@@ -77,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.items
 import com.opentune.data.model.ShelfItem
+import com.opentune.desktop.reco.shuffledForListener
 
 /** How wide the page is, for the parts of it that change with the width as the web's do. */
 internal val LocalPageWidth = compositionLocalOf { 1200.dp }
@@ -200,7 +201,7 @@ internal fun CollectionHero(
             Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 val source = LocalQueueSource.current
                 PrimaryButton("Play", Glyph.Play, enabled = ready) { songs?.let { Player.playAll(it, 0, source = source) } }
-                SecondaryButton("Shuffle", Glyph.Shuffle, enabled = ready) { songs?.let { Player.playAll(it.shuffled(), 0, source = source) } }
+                SecondaryButton("Shuffle", Glyph.Shuffle, enabled = ready) { songs?.let { Player.playAll(it.shuffledForListener(), 0, source = source) } }
                 if (filter != null) PageRoundButton(Glyph.Search, if (filter.open) "Close search" else "Search in $title", size = 36.dp, iconSize = 16.dp, enabled = ready) {
                     filter.open = !filter.open
                     if (!filter.open) filter.query = ""

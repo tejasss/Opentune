@@ -130,6 +130,12 @@ class ListenerProfile(
         return exp(-since.toDouble() / FATIGUE_MS)
     }
 
+    /** 0..1: how long this song has gone unheard, from nothing at two weeks to 1 at two months. 0 when never played. */
+    fun rested(videoId: String, at: Long = now): Double {
+        val last = lastPlayed[videoId] ?: return 0.0
+        return ((at - last - RESTED_FROM_MS).toDouble() / (RESTED_BY_MS - RESTED_FROM_MS)).coerceIn(0.0, 1.0)
+    }
+
     private fun partOf(at: Long): Int = Instant.ofEpochMilli(at).atZone(zone).hour / (24 / PARTS)
 
     companion object {
@@ -137,6 +143,9 @@ class ListenerProfile(
         const val HALF_LIFE_MS = 45L * 24 * 60 * 60_000
         /** How fast a song played recently becomes fresh again. */
         const val FATIGUE_MS = 8L * 60 * 60_000
+        /** Unheard this long, a song starts to count as rested, and fully so by [RESTED_BY_MS]. */
+        private const val RESTED_FROM_MS = 14L * 24 * 60 * 60_000
+        private const val RESTED_BY_MS = 60L * 24 * 60 * 60_000
         /** Played again within this long counts as a repeat. */
         const val REPEAT_WITHIN_MS = 6L * 60 * 60_000
         /** The most listens read for the sound of the listener's taste. */
