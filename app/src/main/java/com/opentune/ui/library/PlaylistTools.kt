@@ -207,8 +207,8 @@ fun AddSongsButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 
 /**
  * Find songs and put them in the playlist [playlistId]: a search box, and while it's empty,
- * songs to pick from: what was played lately, what was liked, and songs that suit the
- * playlist (see [PlaylistSuggestions]). Each song has a + that turns into a check once it's
+ * songs to pick from that aren't in it yet: songs that suit the playlist, songs not heard
+ * before, what was played lately and what was liked (see [PlaylistSuggestions]). Each song has a + that turns into a check once it's
  * in, and its cover plays a few seconds of it first. The sheet stays open to add more.
  *
  * With [actions], the app's own player is paused while a preview plays and set going again
@@ -277,13 +277,18 @@ internal fun AddSongsCard(
     // stays where it was, as a check, instead of the rows shifting under the finger.
     val opened = remember { inList }
     val records by History.records.collectAsState()
-    val recent = remember(records) { PlaylistSuggestions.played(emptySet()).filter(accepts) }
+    val recent = remember(records) { PlaylistSuggestions.played(opened, own).filter(accepts) }
     val liked = remember { PlaylistSuggestions.liked(inList = opened, also = recent.mapTo(HashSet()) { it.videoId }).filter(accepts) }
     val recommended = rememberRecommended(key, name)
     // Recommendations skip what the sections above already show.
     val shownAbove = remember(recent, liked) { opened + recent.map { it.videoId } + liked.map { it.videoId } }
     LaunchedEffect(recommended) { recommended.load(own, shownAbove) }
-    val recommendedNow = recommended.visible(shownAbove)
+    val recommendedNow = recommended.visible(shownAbove).filter(accepts)
+    val discovery = rememberRecommended("discover:$key", name) { PlaylistSuggestions.discover(it) }
+    // Nothing is offered twice: discovery also skips what's recommended just now.
+    val shownElsewhere = shownAbove + recommendedNow.map { it.videoId }
+    LaunchedEffect(discovery) { discovery.load(own, shownAbove) }
+    val discoveryNow = discovery.visible(shownElsewhere).filter(accepts)
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>?>(null) }
     var searching by remember { mutableStateOf(false) }
@@ -349,6 +354,20 @@ internal fun AddSongsCard(
                 found.forEach { row(it) }
             } else {
                 if (searching) SuggestionHeader("Searching…")
+                if (recommendedNow.isNotEmpty() || recommended.loading) {
+                    SuggestionHeader("Recommended", subtitle = if (own.isEmpty()) "Based on what you play" else basedOn) {
+                        RefreshSuggestionsButton(recommended.loading) { recommended.refresh(own, shownAbove) }
+                    }
+                    recommendedNow.forEach { row(it) }
+                    if (recommendedNow.isEmpty()) SuggestionsLoading()
+                }
+                if (discoveryNow.isNotEmpty() || discovery.loading) {
+                    SuggestionHeader("Discover", subtitle = "New to you, some close and some far off") {
+                        RefreshSuggestionsButton(discovery.loading, "Refresh songs to discover") { discovery.refresh(own, shownElsewhere) }
+                    }
+                    discoveryNow.forEach { row(it) }
+                    if (discoveryNow.isEmpty()) SuggestionsLoading()
+                }
                 if (recent.isNotEmpty()) {
                     SuggestionHeader("Played lately")
                     recent.forEach { row(it) }
@@ -357,20 +376,18 @@ internal fun AddSongsCard(
                     SuggestionHeader("From your likes")
                     liked.forEach { row(it) }
                 }
-                if (recommendedNow.isNotEmpty() || recommended.loading) {
-                    SuggestionHeader("Recommended", subtitle = if (own.isEmpty()) "Based on what you play" else basedOn) {
-                        RefreshSuggestionsButton(recommended.loading) { recommended.refresh(own, shownAbove) }
-                    }
-                    recommendedNow.forEach { row(it) }
-                    if (recommendedNow.isEmpty()) Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { com.opentune.ui.theme.AppLoading() }
-                }
-                if (recent.isEmpty() && liked.isEmpty() && recommendedNow.isEmpty() && !recommended.loading) {
+                if (recent.isEmpty() && liked.isEmpty() && recommendedNow.isEmpty() && !recommended.loading && discoveryNow.isEmpty() && !discovery.loading) {
                     SuggestionHeader("Search for songs to add")
                 }
             }
             Spacer(Modifier.height(12.dp))
         }
     }
+}
+
+@Composable
+private fun SuggestionsLoading() {
+    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { com.opentune.ui.theme.AppLoading() }
 }
 
 /**

@@ -49,13 +49,13 @@ class AddSongsAccountSheetTest {
         } }
     }
 
-    @Test fun showsWhatsAlreadyInThePlaylistAsAddedAndOffersTheRest() {
+    @Test fun leavesOutWhatsAlreadyInThePlaylistAndOffersTheRest() {
         show()
         compose.mainClock.advanceTimeBy(2_000)
         compose.onNodeWithText("Add songs").assertExists()
         compose.onNodeWithText("Played lately").assertExists()
-        // Husn is in the playlist already; Kesariya can be added.
-        compose.onNodeWithText("Added").assertExists()
+        // Husn is in the playlist already, so it isn't offered; Kesariya can be added.
+        compose.onNodeWithText("Husn").assertDoesNotExist()
         compose.onNodeWithText("Kesariya").assertExists()
         shoot("playlist/add-account")
     }

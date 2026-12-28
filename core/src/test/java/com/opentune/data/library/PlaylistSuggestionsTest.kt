@@ -42,6 +42,13 @@ class PlaylistSuggestionsTest {
         assertEquals(listOf("yt"), out.map { it.videoId })
     }
 
+    @Test fun playedLatelyLeavesOutWhatsInThePlaylistAndStillFillsTheList() {
+        val own = listOf(song("own", title = "Blinding Lights", artist = "The Weeknd"))
+        val recents = listOf(song("own"), song("again", title = "Blinding Lights", artist = "The Weeknd"), song("p1"), song("p2"), song("p3"))
+        val out = PlaylistSuggestions.playedFrom(recents, inList = setOf("own"), own = own, limit = 2)
+        assertEquals(listOf("p1", "p2"), out.map { it.videoId })
+    }
+
     @Test fun theResultIsCappedAtTheLimit() {
         val many = (1..20).map { song("s$it") }
         assertEquals(5, PlaylistSuggestions.tidy(listOf(many), emptyList(), emptySet(), 5, any).size)
