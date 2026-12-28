@@ -6,6 +6,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.opentune.data.Collection
 import com.opentune.data.history.History
@@ -64,7 +65,7 @@ class AddSongsAccountSheetTest {
         var added = 0
         show { added++ }
         compose.mainClock.advanceTimeBy(2_000)
-        compose.onNodeWithText("Kesariya").performClick()
+        compose.onNodeWithText("Kesariya").performScrollTo().performClick()
         // Not signed in here, so the edit is refused: the row says so instead of showing a check.
         compose.waitUntil(10_000) { compose.onAllNodesWithTextCount("Couldn't add it. Check the connection and try again.") > 0 }
         assertEquals(0, added)
