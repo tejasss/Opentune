@@ -4,9 +4,9 @@ import com.opentune.data.history.PlayRecord
 import com.opentune.data.model.Song
 import com.opentune.data.reco.ListenerProfile
 import java.time.ZoneOffset
-import kotlin.math.abs
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,6 +109,6 @@ class ShuffleOrderTest {
         assertEquals("husn", ShuffleOrder.titleKey("Husn (Lofi)", "anuv jain"))
         assertEquals("husn", ShuffleOrder.titleKey("Anuv Jain - Husn [Official Video]", "anuv jain"))
         assertEquals("husn", ShuffleOrder.titleKey("Husn - Slowed", "anuv jain"))
-        assertTrue(abs(ShuffleOrder.titleKey("तुम ही हो", "x").length - ShuffleOrder.titleKey("तम ह ह", "x").length) > 0)
+        assertNotEquals(ShuffleOrder.titleKey("तुम ही हो", "x"), ShuffleOrder.titleKey("तम ह ह", "x"))
     }
 }

@@ -813,6 +813,7 @@ class PlayerConnection(private val context: Context) {
             }
             // The songs before the first pick, the next one among them, stay as they are; the rest
             // go back as one tail in two calls rather than a call, and a queue rebuild, per pick.
+            SmartShuffle.offered(placed.filter { it.smartShuffle && it.videoId !in queued }.map { it.videoId })
             val byPlace = items.drop(first).iterator()
             val tail = placed.drop(first).map { song -> if (song.smartShuffle && song.videoId !in queued) song.toMediaItem() else byPlace.next() }
             controller.removeMediaItems(from + first, controller.mediaItemCount)

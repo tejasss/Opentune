@@ -54,6 +54,12 @@ object SmartShuffle {
     /** Each seed's radio brings about twenty songs; more seeds give more variety. */
     private const val PICKS_PER_SEED = 15
     private const val MAX_SEEDS = 4
+    /** Even a short list is asked about from a few songs: one song's radio brings the same picks. */
+    private const val MIN_SEEDS = 3
+    /** How far chance can move a pick against its rank, the whole of the radio being 1. */
+    private const val DRAW = 1.0
+    /** How many of the latest added songs make way for others. */
+    private const val REMEMBERED = 200
 
     // ---- Queue rules -------------------------------------------------------------
 
@@ -184,6 +190,32 @@ object SmartShuffle {
 
     // ---- Finding the songs ------------------------------------------------------
 
+    /** The songs smart shuffles added lately, oldest first, while the app runs. */
+    private val offered = LinkedHashSet<String>()
+
+    @Synchronized
+    internal fun offered(videoIds: List<String>) {
+        for (id in videoIds) {
+            offered.remove(id)
+            offered.add(id)
+        }
+        while (offered.size > REMEMBERED) offered.remove(offered.first())
+    }
+
+    @Synchronized
+    private fun wasOffered(videoId: String) = videoId in offered
+
+    /**
+     * One seed's songs ([ranked], likeliest first) in the order to offer them this time: still
+     * leaning on the rank, but drawn afresh by [random], with those a recent smart shuffle
+     * added at the back. Always taking them from the top added the same songs every time.
+     */
+    internal fun draw(ranked: List<Song>, random: Random, recent: (String) -> Boolean = ::wasOffered): List<Song> =
+        ranked.mapIndexed { i, song ->
+            val place = i.toDouble() / ranked.size + random.nextDouble() * DRAW
+            song to if (recent(song.videoId)) place + 2 + DRAW else place
+        }.sortedBy { it.second }.map { it.first }
+
     /**
      * Songs similar to [list], from a few of its songs picked by [seed], each with the id of the
      * list song it came from. Each seed's songs are put in the order the listener most likely
@@ -195,14 +227,14 @@ object SmartShuffle {
         val wanted = list.size / EVERY + 1
         val seeds = list.filter { isYouTubeId(it.videoId) }.distinctBy { it.videoId }
             .shuffled(Random(seed xor 0x5EED))
-            .take((wanted + PICKS_PER_SEED - 1) / PICKS_PER_SEED)
-            .take(MAX_SEEDS)
+            .take(((wanted + PICKS_PER_SEED - 1) / PICKS_PER_SEED).coerceIn(MIN_SEEDS, MAX_SEEDS))
         val engine = AppSettings.playback.value.recommender
         val taste = com.opentune.data.reco.TasteModel.Taste.now(com.opentune.data.history.History.records.value, LibraryStore.liked.value)
         seeds.map { s ->
             async {
                 try {
-                    com.opentune.data.reco.TasteModel.rank(Recommendations.after(s, engine).songs, taste).map { it to s.videoId }
+                    val ranked = com.opentune.data.reco.TasteModel.rank(Recommendations.after(s, engine).songs, taste)
+                    draw(ranked, Random(seed + s.videoId.hashCode())).map { it to s.videoId }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

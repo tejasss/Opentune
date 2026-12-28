@@ -18,6 +18,23 @@ class SmartShuffleTest {
     private val list = (1..12).map { song("l$it") }
     private val recs = (1..10).map { song("r$it") }
 
+    @Test fun theSameRadioDoesntAddTheSameSongsEveryTime() {
+        val radio = (1..20).map { Song("r$it", "R$it", "A$it", null) }
+        val openings = (0 until 30).map { seed -> SmartShuffle.draw(radio, kotlin.random.Random(seed), recent = { false }).take(5) }
+        assertTrue(openings.map { o -> o.map { it.videoId } }.distinct().size > 25)
+        // Still leaning on the rank: the first half of the radio is picked more than the second.
+        val top = openings.sumOf { o -> o.count { it.videoId.drop(1).toInt() <= 10 } }
+        assertTrue(top > openings.size * 5 / 2)
+    }
+
+    @Test fun songsAddedLatelyMakeWayForOthers() {
+        val radio = (1..20).map { Song("r$it", "R$it", "A$it", null) }
+        val before = radio.take(8).map { it.videoId }.toSet()
+        val out = SmartShuffle.draw(radio, kotlin.random.Random(3), recent = { it in before })
+        assertEquals(radio.size, out.size)
+        assertTrue(out.take(12).none { it.videoId in before })
+    }
+
     @Test fun oneAddedSongAfterEveryFourOfTheList() {
         val mixed = SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 7)
         assertEquals(15, mixed.size)
