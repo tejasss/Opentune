@@ -1373,7 +1373,7 @@ private fun settingsSections(
                         icon = ImageVector.vectorResource(AppIcons.MusicNote))
                 },
                 Entry("Smart shuffle", "shuffle similar songs mix recommendations playlist album sparkle") {
-                    ToggleRow("Smart shuffle", pb.smartShuffle, { v -> AppSettings.updatePlayback { it.copy(smartShuffle = v) } }, summary = "Mixes in a similar song after every four", icon = ImageVector.vectorResource(AppIcons.AutoAwesome))
+                    ToggleRow("Smart shuffle", pb.smartShuffle, { v -> AppSettings.updatePlayback { it.copy(smartShuffle = v) } }, summary = "Mixes similar songs in at random places", icon = ImageVector.vectorResource(AppIcons.AutoAwesome))
                 },
                 Entry("Hidden songs and artists", "not interested don't play hide block artist unhide suggestions") {
                     val count = hidden.songs.size + hidden.artists.size

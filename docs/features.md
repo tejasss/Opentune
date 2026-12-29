@@ -92,8 +92,9 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   usually skip wait longer, favourites you haven't played in weeks come
   sooner, shuffling again doesn't open on the same songs, and where the app
   has read how songs sound, tempo, key and energy change gently. The
-  ordering happens on your device. Smart shuffle's added songs are drawn
-  afresh each time, with ones it added lately left until last.
+  ordering happens on your device. Smart shuffle's added songs come after
+  anywhere from one to seven of the list's own, about one in four overall,
+  and are drawn afresh each time, with ones it added lately left until last.
 - **Pick who recommends.** Autoplay and Home's "Because you played" can
   follow YouTube Music's radio, Spotify's recommendations or JioSaavn's
   (Settings → Playback → Recommendations). Spotify's picks come from the

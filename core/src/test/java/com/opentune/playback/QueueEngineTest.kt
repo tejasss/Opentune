@@ -137,11 +137,11 @@ class QueueEngineTest {
     @Test fun smartShufflePicksGoAfterTheirSeedWithListSongsBetween() {
         val list = (1..10).map { song("l$it", "L$it", tier = QueueTier.CONTEXT) }
         val picks = listOf(song("p1", "P1") to "l3", song("p2", "P2") to "l1", song("l5", "L5") to "l2")
-        val out = SmartShuffle.place(list, picks, HiddenList.EMPTY, every = 4)
+        val out = SmartShuffle.place(list, picks, HiddenList.EMPTY, Random(1))
         val ids = out.map { it.videoId }
         assertEquals(list.size + 2, out.size)
-        // p2's seed is first, but two list songs come before any pick.
-        assertTrue(ids.indexOf("p2") >= 2)
+        // p2's seed is first, but a list song comes before any pick.
+        assertTrue(ids.indexOf("p2") >= 1)
         assertTrue(ids.indexOf("p1") > ids.indexOf("l3"))
         assertTrue(out.filter { it.smartShuffle }.map { it.videoId }.toSet() == setOf("p1", "p2"))
         val gaps = out.indices.filter { out[it].smartShuffle }.zipWithNext { a, b -> b - a - 1 }

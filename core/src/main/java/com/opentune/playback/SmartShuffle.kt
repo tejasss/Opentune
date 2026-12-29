@@ -35,7 +35,7 @@ fun ShuffleMode.next(smartAvailable: Boolean): ShuffleMode = when (this) {
 
 /**
  * Smart shuffle: a shuffled playlist or album with a few similar songs mixed
- * in, about one after every four of the list's own. The songs come from the
+ * in at random places, about one to every four of the list's own. The songs come from the
  * same engine autoplay uses (see [Recommendations]) and skip whatever the
  * user hid.
  *
@@ -48,8 +48,11 @@ fun ShuffleMode.next(smartAvailable: Boolean): ShuffleMode = when (this) {
 object SmartShuffle {
     private const val TAG = "SmartShuffle"
 
-    /** List songs per added song. */
-    const val EVERY = 4
+    /** List songs per added song, on average (see [place]). */
+    private const val EVERY = 4
+    /** The fewest and most list songs between two added ones. */
+    const val MIN_BETWEEN = 1
+    const val MAX_BETWEEN = 2 * EVERY - MIN_BETWEEN
 
     /** Each seed's radio brings about twenty songs; more seeds give more variety. */
     private const val PICKS_PER_SEED = 15
@@ -62,63 +65,6 @@ object SmartShuffle {
     private const val REMEMBERED = 200
 
     // ---- Queue rules -------------------------------------------------------------
-
-    /**
-     * The mixed play order: [list] shuffled by [seed], with one of
-     * [recommendations] after every [every] list songs until the picks run
-     * out. The list is never cut short, and its songs are never filtered:
-     * they are the user's own. Picks the user hid, picks already in the list,
-     * and repeats are dropped (see [picks]). Added songs come back marked
-     * [Song.smartShuffle]; list songs come back unmarked.
-     *
-     * The same inputs give the same order, so the queue can be shuffled at
-     * once and the picks slotted in when they arrive, without moving a song
-     * the user already sees.
-     */
-    fun mix(list: List<Song>, recommendations: List<Song>, hidden: HiddenList, seed: Long, every: Int = EVERY): List<Song> =
-        interleave(list.map { it.copy(smartShuffle = false) }.shuffled(Random(seed)), picks(list, recommendations, hidden), every)
-
-    /** The recommendations worth adding to [list], once each and marked. */
-    fun picks(list: List<Song>, recommendations: List<Song>, hidden: HiddenList): List<Song> {
-        val have = list.mapTo(HashSet()) { it.videoId }
-        return recommendations
-            .filter { it.videoId !in have && !hidden.hides(it) }
-            .distinctBy { it.videoId }
-            .map { it.copy(smartShuffle = true) }
-    }
-
-    /** [songs] in order with one of [picks] after every [every]. */
-    fun interleave(songs: List<Song>, picks: List<Song>, every: Int = EVERY): List<Song> {
-        require(every > 0)
-        val out = ArrayList<Song>(songs.size + picks.size)
-        var next = 0
-        songs.forEachIndexed { i, song ->
-            out += song
-            if ((i + 1) % every == 0 && next < picks.size) out += picks[next++]
-        }
-        return out
-    }
-
-    /**
-     * Where the added songs of [mixed] go in a queue whose songs after the
-     * current one are [upcoming] (by id): each pair is a position counted
-     * from just after the current song, in the order to insert them. Null
-     * when [upcoming] isn't [mixed] without its added songs, which means the
-     * queue changed while the picks were being found.
-     */
-    fun insertions(upcoming: List<String>, mixed: List<Song>): List<Pair<Int, Song>>? {
-        val out = mutableListOf<Pair<Int, Song>>()
-        var read = 0
-        mixed.forEachIndexed { at, song ->
-            if (song.smartShuffle) {
-                out += at to song
-            } else {
-                if (read >= upcoming.size || upcoming[read] != song.videoId) return null
-                read++
-            }
-        }
-        return if (read == upcoming.size) out else null
-    }
 
     /**
      * Positions in [upcoming] (the songs after the current one) of added
@@ -249,38 +195,41 @@ object SmartShuffle {
 
     /**
      * [upcoming] (the songs to come, in the order they'll play) with [picks] slotted in, each
-     * pick paired with the id of the list song it came from. A pick plays right after that song
-     * where it can, so it follows something it's like; one whose song has played already or
-     * isn't in [upcoming] waits for the next free place. Picks keep at least [MIN_BETWEEN] list
-     * songs between them and come about one after every [every]. Picks already queued, hidden
-     * or twice are dropped, and they come back marked [Song.smartShuffle].
+     * pick paired with the id of the list song it came from. The number of list songs between
+     * two picks is drawn by [random] each time, from [MIN_BETWEEN] to [MAX_BETWEEN], so they
+     * don't come on a beat. A pick plays right after the song it came from where it can, so it
+     * follows something it's like; one whose song has played already or isn't in [upcoming]
+     * waits for the next gap to run out. Picks already queued, hidden or twice are dropped,
+     * and they come back marked [Song.smartShuffle].
      */
-    fun place(upcoming: List<Song>, picks: List<Pair<Song, String>>, hidden: HiddenList, every: Int = EVERY): List<Song> {
-        require(every > 0)
+    fun place(upcoming: List<Song>, picks: List<Pair<Song, String>>, hidden: HiddenList, random: Random = Random.Default): List<Song> {
         val have = upcoming.mapTo(HashSet()) { it.videoId }
         val usable = picks.filter { (s, _) -> s.videoId !in have && !hidden.hides(s) }.distinctBy { it.first.videoId }
-            .take(upcoming.count { !it.smartShuffle } / every + 1)
-        if (usable.isEmpty()) return upcoming
+        val own = upcoming.count { !it.smartShuffle }
+        if (usable.isEmpty() || own == 0) return upcoming
         val bySeed = usable.groupByTo(HashMap(), { it.second }, { it.first }).mapValues { ArrayDeque(it.value) }
         val waiting = ArrayDeque(usable.map { it.first })
         val placed = HashSet<String>()
+        val ahead = HashSet(have)
         val out = ArrayList<Song>(upcoming.size + usable.size)
         var since = 0
+        // A short list's first gap fits inside it, so it still gets a pick.
+        var gap = random.nextInt(MIN_BETWEEN, minOf(own, MAX_BETWEEN).coerceAtLeast(MIN_BETWEEN) + 1)
         for (song in upcoming) {
             out += song
             if (song.smartShuffle) { since = 0; continue }
             since++
-            val own = bySeed[song.videoId]?.firstOrNull { it.videoId !in placed }
-            val due = since >= every
-            if (since < MIN_BETWEEN || (own == null && !due)) continue
-            val pick = own ?: waiting.firstOrNull { it.videoId !in placed } ?: continue
+            ahead -= song.videoId
+            val seeded = bySeed[song.videoId]?.firstOrNull { it.videoId !in placed }
+            if (since < MIN_BETWEEN || (seeded == null && since < gap)) continue
+            // Another song's next pick is left for it while that song is still to come.
+            val held = bySeed.keys.filter { it in ahead }.mapNotNullTo(HashSet()) { seed -> bySeed[seed]?.firstOrNull { it.videoId !in placed }?.videoId }
+            val pick = seeded ?: waiting.firstOrNull { it.videoId !in placed && it.videoId !in held } ?: continue
             placed += pick.videoId
             out += pick.copy(smartShuffle = true)
             since = 0
+            gap = random.nextInt(MIN_BETWEEN, MAX_BETWEEN + 1)
         }
         return out
     }
-
-    /** List songs at least between two picks. */
-    const val MIN_BETWEEN = 2
 }
