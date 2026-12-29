@@ -10,6 +10,13 @@ wrote one (`scripts/gen-changelog-notes.sh`), then moves it into that version's 
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
+- Add songs test: scroll to the row, now below the new sections
+- Add songs: leave out songs already in the list, more recommendations, Discover section
+- Add songs: suggestions, previews and recommended songs
+- fix: pause for phone calls, so songs don't play on unheard through them
+
 ## [1.6.0] - 2026-12-24
 
 - Add channels to Listen together

@@ -1,0 +1,4 @@
+• Add songs test: scroll to the row, now below the new sections
+• Add songs: leave out songs already in the list, more recommendations, Discover section
+• Add songs: suggestions, previews and recommended songs
+• fix: pause for phone calls, so songs don't play on unheard through them
