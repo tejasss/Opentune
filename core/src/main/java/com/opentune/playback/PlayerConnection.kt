@@ -484,9 +484,9 @@ class PlayerConnection(private val context: Context) {
         // have, so the first song plays at once; the picks are slotted in later.
         val list = songs.map { it.copy(queueTier = QueueTier.CONTEXT, queueSource = source) }
         val ordered = when {
-            pickedLeads -> listOf(list[picked]) + QueueEngine.shuffle(list.filterIndexed { i, _ -> i != picked }, Random(seed), listenerProfile()) { it }
-            // Artists spread out and songs heard in the last few hours further back (see QueueEngine.shuffle).
-            shuffled -> QueueEngine.shuffle(list, Random(seed), listenerProfile()) { it }
+            pickedLeads -> listOf(list[picked]) + QueueEngine.shuffle(list.filterIndexed { i, _ -> i != picked }, Random(seed), listenerProfile(), ShuffleRecall.shared) { it }
+            // Artists and albums spread out, songs just heard further back (see QueueEngine.shuffle).
+            shuffled -> QueueEngine.shuffle(list, Random(seed), listenerProfile(), ShuffleRecall.shared) { it }
             else -> list
         }.let { o ->
             // Songs queued by hand come right after the first song. Smart shuffle
@@ -625,46 +625,24 @@ class PlayerConnection(private val context: Context) {
         publishShuffle(controller)
     }
 
-    /**
-     * The list's songs after the current one, in the order they had before shuffle took them,
-     * so turning it off puts them back. Null when shuffle isn't on this way. Shared by every
-     * connection to the one player (the app's, and the service's own for Connect).
-     */
+    /** See [ShuffleMemory]: shared by every connection to the one player, and by the service. */
     private var beforeShuffle: List<MediaItem>?
         get() = ShuffleMemory.before
         set(value) { ShuffleMemory.before = value }
 
-    /** Which songs that shuffle moved (see [QueueShuffle.movable]), to put the same ones back. */
-    private var shuffled: (MediaItem) -> Boolean = { it.queueTier == QueueTier.CONTEXT }
+    private var shuffled: (MediaItem) -> Boolean
+        get() = ShuffleMemory.moved
+        set(value) { ShuffleMemory.moved = value }
 
-    /**
-     * The songs [beforeShuffle] holds and turning shuffle off puts back: those shuffle moved,
-     * and AutoPlay's, which it mixes in as they arrive (see [shuffleArrivals]).
-     */
-    private fun restorable(item: MediaItem) = shuffled(item) || item.queueTier == QueueTier.AUTOPLAY
+    private fun restorable(item: MediaItem) = ShuffleMemory.restorable(item)
 
-    /** The queue's songs while shuffle is on, so the ones AutoPlay adds after can be told apart. */
-    private val shuffleKnown = HashSet<String>()
+    private val shuffleKnown get() = ShuffleMemory.known
 
-    /**
-     * Shuffle, as a new order for the songs still to come rather than the player's shuffle
-     * mode: the song playing is never touched, and the queue's order is the play order, so
-     * rows can still be dragged. Songs queued by hand stay first and AutoPlay's stay last;
-     * only the list's own songs (the album, the playlist) are mixed.
-     */
+    /** Shuffles the songs to come (see [UpcomingShuffle]). */
     private fun shuffleUpcoming(controller: MediaController) {
-        controller.shuffleModeEnabled = false
         beforeSmart = null
         // After the song shown as playing: in a mix, the one coming in stays where it is (see [shownIndex]).
-        val from = shownIndex(controller) + 1
-        val items = (from until controller.mediaItemCount).map(controller::getMediaItemAt)
-        shuffled = QueueShuffle.movable(items) { it.queueTier }
-        val profile = listenerProfile()
-        val (mixed, _) = QueueShuffle.mix(items, shuffled, order = { songs -> QueueEngine.shuffle(songs, Random, profile) { it.toSong() } })
-        beforeShuffle = items.filter(::restorable)
-        shuffleKnown.clear()
-        (0 until controller.mediaItemCount).mapTo(shuffleKnown) { controller.getMediaItemAt(it).mediaId }
-        if (mixed != items) replaceAfter(controller, from, mixed)
+        UpcomingShuffle.on(controller, shownIndex(controller))
     }
 
     /**
@@ -696,26 +674,10 @@ class PlayerConnection(private val context: Context) {
         placed.drop(firstMoved).chunked(QUEUE_CHUNK).forEach { controller.addMediaItems(it) }
     }
 
-    /** Puts the list's songs still to come back in their order; songs added since keep their places. */
-    private fun unshuffleUpcoming(controller: MediaController) {
-        controller.shuffleModeEnabled = false
-        val before = beforeShuffle ?: return
-        beforeShuffle = null
-        shuffleKnown.clear()
-        val from = shownIndex(controller) + 1
-        val items = (from until controller.mediaItemCount).map(controller::getMediaItemAt)
-        val restored = QueueShuffle.restore(items, ::restorable, before) { it.mediaId }
-        if (restored != items) replaceAfter(controller, from, restored)
-    }
+    private fun unshuffleUpcoming(controller: MediaController) = UpcomingShuffle.off(controller, shownIndex(controller))
 
-    /**
-     * Hands the player [items] as everything after the current song, in chunks for a long queue.
-     * The song playing stays where it is and keeps playing.
-     */
-    private fun replaceAfter(controller: MediaController, from: Int, items: List<MediaItem>) {
-        controller.removeMediaItems(from, controller.mediaItemCount)
-        items.chunked(QUEUE_CHUNK).forEach { controller.addMediaItems(it) }
-    }
+    private fun replaceAfter(controller: MediaController, from: Int, items: List<MediaItem>) =
+        UpcomingShuffle.replaceAfter(controller, from, items)
 
     /**
      * The player's shuffle button: off, then shuffle, then — for a queue
@@ -767,7 +729,7 @@ class PlayerConnection(private val context: Context) {
         // The queue's own items go back in the new order, rather than items
         // rebuilt from songs, so nothing the item carries is lost.
         val byId = items.groupByTo(HashMap()) { it.mediaId }.mapValues { ArrayDeque(it.value) }
-        val mixed = QueueEngine.shuffle(list, Random(seed), listenerProfile()) { it }.mapNotNull { byId[it.videoId]?.removeFirstOrNull() }
+        val mixed = QueueEngine.shuffle(list, Random(seed), listenerProfile(), ShuffleRecall.shared) { it }.mapNotNull { byId[it.videoId]?.removeFirstOrNull() }
         if (controller.shuffleModeEnabled) {
             // The songs played so far stay behind the current one.
             val current = controller.currentMediaItemIndex
@@ -851,6 +813,7 @@ class PlayerConnection(private val context: Context) {
             }
             // The songs before the first pick, the next one among them, stay as they are; the rest
             // go back as one tail in two calls rather than a call, and a queue rebuild, per pick.
+            SmartShuffle.offered(placed.filter { it.smartShuffle && it.videoId !in queued }.map { it.videoId })
             val byPlace = items.drop(first).iterator()
             val tail = placed.drop(first).map { song -> if (song.smartShuffle && song.videoId !in queued) song.toMediaItem() else byPlace.next() }
             controller.removeMediaItems(from + first, controller.mediaItemCount)
@@ -1147,11 +1110,6 @@ fun dolbyName(info: AudioFormatInfo?): String? {
         mime == "audio/ac3" || codec.startsWith("ac-3") || codec == "ac3" -> "Dolby Digital"
         else -> null
     }
-}
-
-/** What shuffle took from the queue's order, for whichever connection turns it off. */
-private object ShuffleMemory {
-    @Volatile var before: List<MediaItem>? = null
 }
 
 /** Whether the app is on screen, set by the activity that shows it: off it, the UI's polling waits. */

@@ -117,6 +117,7 @@ class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var castMirror: CastMirror? = null
+    private val callHold = CallHold()
     private var radioJob: Job? = null
     private var radioSeed: String? = null
     /** The radio job is waiting before its next round, so a connection coming back can start it at once. */
@@ -893,7 +894,41 @@ class PlaybackService : MediaLibraryService() {
         restoreQueue(player)
         scope.launch { keepQueueSaved(player) }
         scope.launch { releaseWhenIdle(player) }
+        scope.launch { pauseForCalls(player) }
     }
+
+    /**
+     * Pauses for a phone or internet call and plays on after it (see [CallHold]). The phone is
+     * only looked at while there's music to pause, or a pause to undo.
+     */
+    private suspend fun pauseForCalls(player: ExoPlayer) {
+        playWhenReadyFlow(player).collectLatest { wanted ->
+            if (!wanted && !callHold.holding) {
+                callHold.forget()
+                return@collectLatest
+            }
+            while (player.playWhenReady || callHold.holding) {
+                // While casting, the sound is on another device: left as it was.
+                val inCall = inCall() && castMirror?.active != true
+                when (callHold.look(inCall, player.playWhenReady, SystemClock.elapsedRealtime())) {
+                    CallHold.Action.PAUSE -> {
+                        Log.i(TAG, "A call began; pausing until it ends")
+                        player.pause()
+                    }
+                    CallHold.Action.RESUME -> if (player.mediaItemCount > 0) {
+                        Log.i(TAG, "The call ended; resuming")
+                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                        player.play()
+                    }
+                    CallHold.Action.NONE -> Unit
+                }
+                delay(CALL_LOOK_MS)
+            }
+        }
+    }
+
+    /** Ringing, or on a phone or internet call. */
+    private fun inCall(): Boolean = (audioManager?.mode ?: AudioManager.MODE_NORMAL) != AudioManager.MODE_NORMAL
 
     /**
      * Paused for a while, the player is stopped: it stops buffering ahead, lets go of its
@@ -1416,7 +1451,7 @@ class PlaybackService : MediaLibraryService() {
                 ACTION_LIKE -> player.currentMediaItem?.toSong()?.let { song ->
                     LibraryStore.setLiked(song, !LibraryStore.isLiked(song.videoId))
                 }
-                ACTION_SHUFFLE -> player.shuffleModeEnabled = !player.shuffleModeEnabled
+                ACTION_SHUFFLE -> UpcomingShuffle.toggle(player)
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             refreshButtons()
@@ -1519,11 +1554,15 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Whether the media buttons last showed shuffle on. */
+    private var shuffleShown = false
+
     /** Like (heart) and Shuffle, as the notification and Android Auto show them now. */
     private fun mediaButtons(): List<CommandButton> {
         val player = mediaSession?.player
         val liked = player?.currentMediaItem?.mediaId?.let(LibraryStore::isLiked) == true
-        val shuffle = player?.shuffleModeEnabled == true
+        val shuffle = player != null && UpcomingShuffle.isOn(player)
+        shuffleShown = shuffle
         return listOf(
             CommandButton.Builder(if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
                 .setDisplayName(com.opentune.i18n.Tr.t(if (liked) "Remove from Liked" else "Like"))
@@ -1550,7 +1589,9 @@ class PlaybackService : MediaLibraryService() {
         if (intent?.action != PlaySongs.ACTION) return handled
         val player = mediaSession?.player ?: return handled
         val songs = if (intent.getStringExtra(PlaySongs.EXTRA_LIST) == PlaySongs.LIST_LIKED) {
-            LibraryStore.liked.value.shuffled().take(MAX_SENT_SONGS).map { it.toSong() }
+            // A new queue: nothing from a shuffle of the last one to put back.
+            ShuffleMemory.before = null
+            LibraryStore.liked.value.map { it.toSong() }.shuffledForListener().take(MAX_SENT_SONGS)
         } else {
             val ids = intent.getStringArrayExtra(PlaySongs.EXTRA_IDS).orEmpty()
             val titles = intent.getStringArrayExtra(PlaySongs.EXTRA_TITLES).orEmpty()
@@ -1589,6 +1630,8 @@ class PlaybackService : MediaLibraryService() {
             // Another app took the sound for good (a Reel, a Short): remembered, to play on when it's done.
             // Any other change (a pause or play by hand, the song's end) forgets it.
             pausedForOthersAt = if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) SystemClock.elapsedRealtime() else 0L
+            // Headphones came out during a call: no playing on out loud after it.
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) callHold.release()
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
@@ -1597,7 +1640,9 @@ class PlaybackService : MediaLibraryService() {
                 // Songs added after the current one started (radio, Play next) get readied too.
                 prefetchAhead()
             }
-            if (events.containsAny(
+            // The app's shuffle reorders the queue rather than set a mode, so it shows as a queue change.
+            val shuffleChanged = events.contains(Player.EVENT_TIMELINE_CHANGED) && UpcomingShuffle.isOn(player) != shuffleShown
+            if (shuffleChanged || events.containsAny(
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                     Player.EVENT_IS_PLAYING_CHANGED,
@@ -3425,6 +3470,8 @@ class PlaybackService : MediaLibraryService() {
     private fun resumeOnConnect() {
         val player = mediaSession?.player ?: return
         if (!AppSettings.playback.value.resumeOnConnect || player.mediaItemCount == 0 || player.playWhenReady) return
+        // A headset can come on as a call starts; the music waits.
+        if (inCall()) return
         Log.i(TAG, "Output device connected; resuming")
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
@@ -3458,7 +3505,7 @@ class PlaybackService : MediaLibraryService() {
             playing = player.playWhenReady,
             // Paused, this app plays nothing itself: any music playing is another app's.
             otherAudioPlaying = am.isMusicActive,
-            inCall = am.mode != AudioManager.MODE_NORMAL,
+            inCall = inCall(),
         )
         when (decision) {
             ResumeAfterOthers.Decision.WAIT -> Unit
@@ -4127,6 +4174,8 @@ class PlaybackService : MediaLibraryService() {
         const val AGAIN_SOON_TRIES = 3
         /** Paused this long, the player is stopped until Play (see [releaseWhenIdle]). */
         const val IDLE_RELEASE_MS = 10 * 60_000L
+        /** How often the phone is looked at for a call while music plays. */
+        const val CALL_LOOK_MS = 500L
         /** Songs ahead looked up at once; the nearest go first. */
         const val PREFETCH_AT_ONCE = 2
         /** How long the queue has to rest on a song before the ones after it are looked up. */

@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.opentune.data.model.Song
 import com.opentune.data.subsonic.Subsonic
+import com.opentune.desktop.reco.shuffledForListener
 
 /** Library › Your server: the albums on your Subsonic server, newest, most played or at random. */
 @Composable
@@ -94,7 +95,7 @@ private fun ServerAlbum(album: Subsonic.Album, onBack: () -> Unit) {
                 if (!found.isNullOrEmpty()) {
                     Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PillButton("Play", Glyph.Play) { Player.playAll(found, 0) }
-                        IconButton(onClick = { Player.playAll(found.shuffled(), 0) }) { Icon(Glyph.Shuffle, "Shuffle") }
+                        IconButton(onClick = { Player.playAll(found.shuffledForListener(), 0) }) { Icon(Glyph.Shuffle, "Shuffle") }
                     }
                 }
             }

@@ -10,6 +10,7 @@ import com.opentune.data.connect.Connect
 import com.opentune.data.connect.meant
 import com.opentune.data.together.Together
 import com.opentune.playback.PlayerConnection
+import com.opentune.playback.shuffledForListener
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -361,7 +362,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun playVideo(song: Song, source: String? = null): Boolean = !toRoom(song) && player.playVideo(song, source)
     fun playAll(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false, source: String? = null, fromList: Boolean = true) {
         if (toRoom(songs.getOrNull(if (shuffle) 0 else startIndex))) return
-        val remote = remotePick { if (shuffle) Connect.playOnRemote(songs.shuffled(), 0) else Connect.playOnRemote(songs, startIndex) }
+        val remote = remotePick { if (shuffle) Connect.playOnRemote(songs.shuffledForListener(), 0) else Connect.playOnRemote(songs, startIndex) }
         if (!remote) player.playAll(songs, startIndex, shuffle, source, fromList = fromList)
     }
     /**
@@ -371,7 +372,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun smartShuffle(songs: List<Song>, source: String? = null, first: Int? = null) {
         val picked = first?.takeIf { it in songs.indices }
         if (toRoom(songs.getOrNull(picked ?: 0))) return
-        val remote = remotePick { Connect.playOnRemote(if (picked == null) songs.shuffled() else listOf(songs[picked]) + (songs - songs[picked]).shuffled(), 0) }
+        val remote = remotePick { Connect.playOnRemote(if (picked == null) songs.shuffledForListener() else listOf(songs[picked]) + (songs - songs[picked]).shuffledForListener(), 0) }
         if (!remote) player.playAll(songs, picked ?: 0, shuffle = true, source = source, smart = true, pickedFirst = picked != null)
     }
     fun playNext(song: Song) { if (!toRoom(song) && !remotePick { Connect.playNextOnRemote(listOf(song)) }) player.playNext(song) }

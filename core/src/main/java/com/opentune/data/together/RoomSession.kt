@@ -8,6 +8,7 @@ import com.opentune.data.together.Together.ChatLine
 import com.opentune.data.together.Together.Control
 import com.opentune.data.together.Together.Phase
 import com.opentune.data.together.Together.Room
+import com.opentune.playback.CallHold
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1071,7 +1072,7 @@ internal class RoomSession(
             else p.playAll(listOf(track.toSong()) + s.next.map { it.toSong() }, 0, false, "Listening together", start)
             settleUntil = now + SETTLE_MS
             measureSeek = s.playing
-            if (!s.playing || holding) p.pause() else p.play()
+            if (!s.playing || holding || CallHold.pausing) p.pause() else p.play()
             return
         }
         // Same song: keep what comes next the same, so the next song starts in step too.
@@ -1082,6 +1083,8 @@ internal class RoomSession(
             return
         }
         if (s.playing) {
+            // Paused for a phone call: the room is caught up with once it ends.
+            if (CallHold.pausing) return
             if (!p.playWhenReady.value) p.play()
             if (p.isBuffering.value || now < settleUntil) return
             val drift = p.currentPositionMs() - target

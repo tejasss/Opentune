@@ -132,80 +132,32 @@ object QueueEngine {
     }
 
     /**
-     * A shuffled order for [songs] that doesn't bunch artists: each artist's songs are spread
-     * evenly through the list from a random start, with a little jitter so it doesn't feel
-     * like a pattern. With a [profile], what the listener does with each song moves it: songs
-     * heard in the last few hours and songs they usually skip go further back, songs they play
-     * again and again come a little sooner. Then, where how the songs sound is known, a song
-     * that would jar after the one before swaps with its neighbour when that flows better.
-     * Different every time, by [random].
+     * A shuffled order for [songs] (see [ShuffleOrder]): artists, albums and films spread out,
+     * and, where how the songs sound is known, an easy run from one to the next. With a
+     * [profile], what the listener does with each song moves it: songs heard in the last few
+     * hours and songs they usually skip go further back; songs they play again and again, and
+     * ones they used to like and haven't heard in weeks, come a little sooner. With a [recall],
+     * what the last shuffles opened with waits its turn. Different every time, by [random].
      */
-    fun <T> shuffle(songs: List<T>, random: Random, profile: ListenerProfile?, song: (T) -> Song): List<T> {
+    fun <T> shuffle(songs: List<T>, random: Random, profile: ListenerProfile?, recall: ShuffleRecall? = null, song: (T) -> Song): List<T> {
         if (songs.size < 2) return songs
         fun push(item: T): Double {
-            val p = profile ?: return 0.0
             val id = song(item).videoId
+            val opened = recall?.push(id) ?: 0.0
+            val p = profile ?: return opened
             val affinity = p.songAffinity(id)
-            return p.fatigue(id) * FATIGUE_PUSH +
+            return opened + p.fatigue(id) * FATIGUE_PUSH +
                 (if (affinity < 0) -affinity * SKIPPED_PUSH else -affinity * LOVED_PULL) -
-                p.repeats(id) * LOVED_PULL
+                p.repeats(id) * LOVED_PULL -
+                (if (affinity > 0) p.rested(id) * REDISCOVER_PULL else 0.0)
         }
-        val placed = songs.groupBy { artistOf(song(it)) }.values.flatMap { group ->
-            val n = group.size
-            val start = random.nextDouble() / n
-            group.shuffled(random)
-                .sortedBy(::push)
-                .mapIndexed { i, item ->
-                    val jitter = (random.nextDouble() - 0.5) * 0.2 / n
-                    item to (start + i.toDouble() / n + jitter + push(item))
-                }
-        }
-        val spread = spaced(placed.sortedBy { it.second }.map { it.first }) { artistOf(song(it)) }
-        return if (profile == null) spread else smoothed(spread, { artistOf(song(it)) }) { profile.traits(song(it).videoId) }
-    }
-
-    /**
-     * [ordered] with jarring steps eased: where going from one song to the next is rough (see
-     * [SongTraits.roughness]) and swapping the second with the one after it makes the three
-     * flow better, without putting an artist next to itself, they swap. One pass, so the order
-     * stays mostly as it was.
-     */
-    internal fun <T> smoothed(ordered: List<T>, key: (T) -> String, traits: (T) -> SongTraits?): List<T> {
-        if (ordered.size < 3) return ordered
-        val out = ordered.toMutableList()
-        fun rough(a: Int, b: Int) = if (a < 0 || b >= out.size) 0.0 else SongTraits.roughness(traits(out[a]), traits(out[b]))
-        fun sameArtist(a: Int, b: Int) = a >= 0 && b < out.size && key(out[a]) == key(out[b])
-        for (i in 1 until out.size - 1) {
-            if (rough(i - 1, i) < JARRING) continue
-            val now = rough(i - 1, i) + rough(i, i + 1) + rough(i + 1, i + 2)
-            java.util.Collections.swap(out, i, i + 1)
-            val swapped = rough(i - 1, i) + rough(i, i + 1) + rough(i + 1, i + 2)
-            val clash = sameArtist(i - 1, i) || sameArtist(i, i + 1) || sameArtist(i + 1, i + 2)
-            if (swapped >= now - 0.05 || clash) java.util.Collections.swap(out, i, i + 1)
-        }
-        return out
-    }
-
-    /** [ordered] with a song that would follow its own artist moved to the next place where it doesn't. */
-    internal fun <T> spaced(ordered: List<T>, key: (T) -> String): List<T> {
-        val out = ArrayList<T>(ordered.size)
-        val waiting = ArrayList<T>()
-        for (item in ordered) {
-            val k = key(item)
-            if (out.isNotEmpty() && key(out.last()) == k) waiting += item
-            else {
-                out += item
-                val next = waiting.indexOfFirst { key(it) != k }
-                if (next >= 0) out += waiting.removeAt(next)
-            }
-        }
-        // What's left goes where it breaks the fewest runs.
-        for (item in waiting) {
-            val k = key(item)
-            val at = (0..out.size).firstOrNull { i -> (i == 0 || key(out[i - 1]) != k) && (i == out.size || key(out[i]) != k) } ?: out.size
-            out.add(at, item)
-        }
-        return out
+        val order = ShuffleOrder.arrange(
+            songs, random, song, ::push,
+            roughness = { a, b -> if (profile == null) 0.0 else SongTraits.roughness(profile.traits(song(a).videoId), profile.traits(song(b).videoId)) },
+            energy = { profile?.traits(song(it).videoId)?.energy },
+        )
+        recall?.opened(order.map { song(it).videoId })
+        return order
     }
 
     /** How far back a song heard just now goes, as a share of the list. */
@@ -214,11 +166,18 @@ object QueueEngine {
     private const val SKIPPED_PUSH = 0.25
     /** How far forward a song they keep playing comes. */
     private const val LOVED_PULL = 0.08
+    /** How far forward one they liked and haven't heard in weeks comes. */
+    private const val REDISCOVER_PULL = 0.08
     /** How much of its score a song can lose for following the one before it roughly. */
     private const val TRANSITION = 0.12
-    /** Rougher than this, a step is worth easing in a shuffle. */
-    private const val JARRING = 0.55
 
     private fun artistOf(song: Song) = ListeningSession.artistKey(song.artist).ifEmpty { "#" + song.videoId }
     private fun albumOf(song: Song) = (song.albumId ?: song.albumName?.lowercase())?.takeIf { it.isNotBlank() }
 }
+
+/** [this] shuffled for the listener (see [QueueEngine.shuffle]), for where a whole list is shuffled before it's played. */
+fun List<Song>.shuffledForListener(): List<Song> = QueueEngine.shuffle(
+    this, Random.Default,
+    ListenerProfile.current(com.opentune.data.history.History.records.value, com.opentune.data.library.LibraryStore.liked.value),
+    ShuffleRecall.shared,
+) { it }

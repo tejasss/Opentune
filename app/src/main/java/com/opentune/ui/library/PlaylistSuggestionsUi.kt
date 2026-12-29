@@ -116,6 +116,7 @@ internal class RecommendedSongs(
     private val scope: CoroutineScope,
     private val name: String,
     private val salt: Long,
+    private val source: suspend (PlaylistSuggestions.Pool) -> List<Song>,
 ) {
     private var pool by mutableStateOf(emptyList<Song>())
     private var passed by mutableStateOf(emptySet<String>())
@@ -138,7 +139,7 @@ internal class RecommendedSongs(
         job = scope.launch {
             try {
                 val have = pool.mapTo(HashSet()) { it.videoId }
-                val more = PlaylistSuggestions.recommend(PlaylistSuggestions.Pool(name, own, exclude + have, salt, round++))
+                val more = source(PlaylistSuggestions.Pool(name, own, exclude + have, salt, round++))
                 pool = pool + more
                 // Nothing new and everything seen: start the same ones over rather than show an empty list.
                 if (more.isEmpty() && pool.isNotEmpty() && visible(exclude).isEmpty()) passed = emptySet()
@@ -160,15 +161,19 @@ internal class RecommendedSongs(
 
     companion object {
         /** How many are shown at a time. */
-        const val PAGE = 5
+        const val PAGE = 10
     }
 }
 
 @Composable
-internal fun rememberRecommended(playlistId: String, name: String): RecommendedSongs {
+internal fun rememberRecommended(
+    playlistId: String,
+    name: String,
+    source: suspend (PlaylistSuggestions.Pool) -> List<Song> = { PlaylistSuggestions.recommend(it) },
+): RecommendedSongs {
     val scope = rememberCoroutineScope()
     // The name is read when the first songs are asked for; renaming doesn't start it over.
-    return remember(playlistId) { RecommendedSongs(scope, name, Random.nextLong()) }
+    return remember(playlistId) { RecommendedSongs(scope, name, Random.nextLong(), source) }
 }
 
 /** A heading over a group of songs, with an optional round button at its end. */
@@ -190,10 +195,10 @@ internal fun SuggestionHeader(
 
 /** The button that swaps what's recommended for the next few; spins while it looks. */
 @Composable
-internal fun RefreshSuggestionsButton(busy: Boolean, onClick: () -> Unit) {
+internal fun RefreshSuggestionsButton(busy: Boolean, label: String = "Refresh recommended songs", onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = !busy) {
         if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else Icon(ImageVector.vectorResource(AppIcons.Refresh), "Refresh recommended songs", Modifier.size(22.dp))
+        else Icon(ImageVector.vectorResource(AppIcons.Refresh), label, Modifier.size(22.dp))
     }
 }
 

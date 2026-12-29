@@ -43,9 +43,14 @@ object PlaylistSuggestions {
     /** How many of the playlist's songs are asked about. */
     internal const val MAX_SEEDS = 4
     /** How many picks of each source are kept. */
-    internal const val PER_SOURCE = 12
+    internal const val PER_SOURCE = 20
     /** Played-lately and liked songs the sheet offers at most. */
     const val SHORT_LIST = 10
+
+    /** How many of the songs found nearby are followed one step further, for [discover]. */
+    private const val HOPS = 2
+    /** How many moods or genres [discover] takes songs from. */
+    private const val MOODS = 2
 
     /** What a recommendation is asked of; [round] goes up with each refresh that needs new songs. */
     class Pool(
@@ -60,9 +65,15 @@ object PlaylistSuggestions {
         val round: Int = 0,
     )
 
-    /** The most recently played songs not in [inList], without repeats. Any kind of song: a file on the phone can be added too. */
-    fun played(inList: Set<String>, limit: Int = SHORT_LIST): List<Song> =
-        History.recents(History.records.value, 200).filter { it.videoId !in inList }.take(limit)
+    /**
+     * The most recently played songs not in [inList], without repeats, nor another version of
+     * one in [own]. Any kind of song: a file on the phone can be added too.
+     */
+    fun played(inList: Set<String>, own: List<Song> = emptyList(), limit: Int = SHORT_LIST): List<Song> =
+        playedFrom(History.recents(History.records.value, 200), inList, own, limit)
+
+    internal fun playedFrom(recents: List<Song>, inList: Set<String>, own: List<Song>, limit: Int): List<Song> =
+        SongIdentity.distinct(recents.filter { it.videoId !in inList }, known = own).take(limit)
 
     /** The liked songs not in [inList] or [also], the ones liked last first. */
     fun liked(inList: Set<String>, also: Set<String> = emptySet(), limit: Int = SHORT_LIST): List<Song> =
@@ -81,7 +92,7 @@ object PlaylistSuggestions {
      * sources couldn't be reached; the caller shows nothing rather than an error, since these
      * are only suggestions.
      */
-    suspend fun recommend(pool: Pool, want: Int = 30): List<Song> = coroutineScope {
+    suspend fun recommend(pool: Pool, want: Int = 40): List<Song> = coroutineScope {
         val engine = AppSettings.playback.value.recommender
         val taste = TasteModel.Taste.now(History.records.value, LibraryStore.liked.value)
         val seeds = seeds(pool.own, fallback = (History.recents(History.records.value, 20) + liked(emptySet(), limit = 20)), round = pool.round, salt = pool.salt)
@@ -104,6 +115,54 @@ object PlaylistSuggestions {
         val hidden = LibraryStore.hidden.value
         val disliked = LibraryStore.disliked.value
         tidy(lists, pool.own, pool.exclude + disliked, want).let { ContentFilter.songs(hidden.songs(it)) }
+    }
+
+    /**
+     * Songs the listener hasn't met: never played, liked or put in a playlist here. Half are
+     * a step past the recommendations (songs that follow songs that follow [Pool.own]), so
+     * they're near what's in the playlist; the rest come from a couple of moods or genres
+     * picked at random, which may be nothing like it. A different pick each [Pool.round].
+     * Empty when nothing was found.
+     */
+    suspend fun discover(pool: Pool, want: Int = 40): List<Song> = coroutineScope {
+        val engine = AppSettings.playback.value.recommender
+        val random = Random(pool.salt xor (pool.round * 31L + 7))
+        val records = History.records.value
+        val liked = LibraryStore.liked.value
+        val known = History.recents(records, records.size) + liked.map { it.toSong() } +
+            LibraryStore.playlists.value.flatMap { p -> p.songs.map { it.toSong() } } + pool.own
+        val exclude = pool.exclude + LibraryStore.disliked.value + known.map { it.videoId }
+        val seeds = seeds(pool.own, fallback = History.recents(records, 20) + liked(emptySet(), limit = 20), round = pool.round, salt = pool.salt.inv(), max = HOPS)
+        val near = seeds.map { seed ->
+            async {
+                quietly("songs a step past ${seed.title}") {
+                    val next = Recommendations.after(seed, engine).songs.filter { isPlayable(it.videoId) }
+                    val hop = next.shuffled(Random(pool.salt + pool.round + seed.videoId.hashCode())).firstOrNull()
+                    hop?.let { Recommendations.after(it, engine).songs.filter { s -> s.videoId !in exclude } }.orEmpty()
+                }
+            }
+        }
+        val moods = try {
+            MusicRepository.moodsAndGenres().flatMap { it.items }.shuffled(random).take(MOODS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't list moods and genres", e)
+            emptyList()
+        }
+        val far = moods.map { mood ->
+            val pick = Random(random.nextLong())
+            async {
+                quietly("songs for ${mood.title}") {
+                    val lists = MusicRepository.shelves(mood.browseId, mood.params)
+                        .flatMap { it.items }.mapNotNull { it.browseId }.filter { it.startsWith("VL") }
+                    val id = lists.shuffled(pick).firstOrNull() ?: return@quietly emptyList()
+                    MusicRepository.playlistStart(id).filter { it.videoId !in exclude }.shuffled(pick)
+                }
+            }
+        }
+        val hidden = LibraryStore.hidden.value
+        tidy(near.awaitAll() + far.awaitAll(), known, exclude, want).let { ContentFilter.songs(hidden.songs(it)) }
     }
 
     /**

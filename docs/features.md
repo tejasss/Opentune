@@ -87,6 +87,13 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   drag-to-reorder in the player's queue. Shuffle, repeat and autoplay
   each feel different under your finger (a riffle, a loop closing, a
   swell) and move in their own way as they change.
+- **Shuffle that doesn't bunch.** Artists (featured ones too), albums, films
+  and other versions of a song are spread apart. Songs you just heard or
+  usually skip wait longer, favourites you haven't played in weeks come
+  sooner, shuffling again doesn't open on the same songs, and where the app
+  has read how songs sound, tempo, key and energy change gently. The
+  ordering happens on your device. Smart shuffle's added songs are drawn
+  afresh each time, with ones it added lately left until last.
 - **Pick who recommends.** Autoplay and Home's "Because you played" can
   follow YouTube Music's radio, Spotify's recommendations or JioSaavn's
   (Settings → Playback → Recommendations). Spotify's picks come from the
@@ -149,8 +156,8 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   the station sends it. Favourite stations are in Android Auto too.
 - **Listen together.** Start a room and share its code; friends who join
   hear what you play, in step, each phone streaming the music itself. Everyone
-  can add songs from the room with Add songs (search, played lately, likes and
-  recommendations), and the queue shows who added each one. Guests can chat,
+  can add songs from the room with Add songs (search, recommendations, Discover,
+  played lately and likes), and the queue shows who added each one. Guests can chat,
   and the host can let everyone play, pause, seek and skip. Pausing without control pauses just for you;
   "Catch up" puts you back in step. When the host leaves, or loses its
   connection, whoever has been in the room longest hosts from there and the
@@ -233,8 +240,11 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   playlist and album has Download all, which counts its way through and
   ends with a little run of taps.
 - **Add songs to your playlists** from the playlist itself: search, or
-  pick from what you played lately, your liked songs and songs that suit
-  the playlist, and tap + on each one; the sheet stays open for the next.
+  pick from songs that suit the playlist, a Discover list of songs you've
+  never played (some close to the playlist, some from moods and genres
+  picked at random), what you played lately and your liked songs, leaving
+  out what's already in the playlist. Tap + on each one; the sheet stays
+  open for the next.
   Tap a song's cover to hear 20 seconds of it first (what's playing is
   paused meanwhile and carries on after). Under a playlist's own songs,
   Recommended songs offers more like them, picked from a few of its songs,

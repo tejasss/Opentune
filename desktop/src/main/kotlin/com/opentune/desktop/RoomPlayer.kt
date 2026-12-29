@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import com.opentune.desktop.reco.shuffledForListener
 
 /**
  * The desktop's player as a Listen together room sees it ([RoomPlayer]), so a room runs here
@@ -42,7 +43,7 @@ internal object DesktopRoomPlayer : RoomPlayer {
     override fun seekTo(positionMs: Long) = Player.seekTo(positionMs, byHand = false)
     override fun seekToItem(index: Int, positionMs: Long) = Player.playAt(index, positionMs)
     override fun playAll(songs: List<Song>, startIndex: Int, shuffle: Boolean, source: String?, startPositionMs: Long) {
-        val order = if (shuffle) songs.shuffled() else songs
+        val order = if (shuffle) songs.shuffledForListener() else songs
         Player.playAll(order, if (shuffle) 0 else startIndex, startPositionMs)
     }
     override fun replaceUpcoming(songs: List<Song>) = Player.replaceUpcoming(songs)

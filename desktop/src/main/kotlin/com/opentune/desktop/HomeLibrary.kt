@@ -75,6 +75,7 @@ import com.opentune.data.subsonic.Subsonic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.opentune.desktop.reco.shuffledForListener
 
 /** A mood or genre opened from Explore or Home's row of them. */
 internal data class MoodKey(val title: String, val browseId: String, val params: String?)
@@ -171,7 +172,7 @@ internal fun HomePage(onOpen: (ShelfItem) -> Unit, onOpenAny: (Any) -> Unit) {
         banners.forEach { b -> item(key = "banner:${b.id}") { DashboardBanner(b) } }
         if (recent.isNotEmpty()) item(key = "recents") {
             SongGrid("Recents", recent.take(40), radio = true, actions = {
-                PageIconButton(Glyph.Shuffle, "Shuffle recents") { Player.playAll(recent.shuffled(), 0) }
+                PageIconButton(Glyph.Shuffle, "Shuffle recents") { Player.playAll(recent.shuffledForListener(), 0) }
             })
         }
         if (mixes.isNotEmpty() || speedDial.isNotEmpty()) item(key = "picks") {
@@ -806,7 +807,7 @@ private fun LibHead(title: String, songs: List<Song>, line: String? = null, extr
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             extra?.invoke()
-            PageRoundButton(Glyph.Shuffle, "Shuffle $title", size = 52.dp, enabled = songs.isNotEmpty()) { Player.playAll(songs.shuffled(), 0, source = title) }
+            PageRoundButton(Glyph.Shuffle, "Shuffle $title", size = 52.dp, enabled = songs.isNotEmpty()) { Player.playAll(songs.shuffledForListener(), 0, source = title) }
             PageRoundButton(Glyph.Play, "Play $title", solid = true, size = 52.dp, iconSize = 28.dp, enabled = songs.isNotEmpty()) { Player.playAll(songs, 0, source = title) }
         }
     }

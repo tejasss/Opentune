@@ -684,6 +684,11 @@ object MusicRepository {
         InnertubeParser.parseMoodAndGenres(Innertube.browse("FEmusic_moods_and_genres"))
     }
 
+    /** The first page of a playlist's songs, for a taste of it without reading the whole list. */
+    suspend fun playlistStart(browseId: String): List<Song> = io {
+        InnertubeParser.parsePlaylistShelf(Innertube.browse(browseId))?.songs.orEmpty()
+    }
+
     /** A mood or genre page is laid out like Home: carousels of playlists. */
     suspend fun shelves(browseId: String, params: String?): List<HomeShelf> = io {
         val response = Innertube.browse(browseId, params)

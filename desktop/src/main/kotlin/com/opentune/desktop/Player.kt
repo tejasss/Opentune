@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 import okhttp3.Request
+import com.opentune.playback.ShuffleRecall
 
 /**
  * The queue and the song playing. A song starts from YouTube (or your own
@@ -131,7 +132,7 @@ object Player {
             } else if (q.isNotEmpty()) {
                 unshuffled = q
                 val at = _index.value.coerceIn(q.indices)
-                _queue.value = listOf(q[at]) + QueueEngine.shuffle(q.filterIndexed { i, _ -> i != at }, Random.Default, Recommender.profile()) { it }
+                _queue.value = listOf(q[at]) + QueueEngine.shuffle(q.filterIndexed { i, _ -> i != at }, Random.Default, Recommender.profile(), ShuffleRecall.shared) { it }
                 _index.value = 0
                 _shuffled.value = true
             }
