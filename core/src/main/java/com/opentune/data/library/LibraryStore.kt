@@ -732,9 +732,17 @@ object LibraryStore {
 
     fun exportJson(): JsonElement = json.encodeToJsonElement(LibraryDocument.serializer(), doc.value)
 
-    fun importJson(element: JsonElement) {
-        synchronized(credited) { credited.clear() }
-        publish(json.decodeFromJsonElement(LibraryDocument.serializer(), element).withoutSingleNameLines())
+    fun importJson(element: JsonElement) = readBackup(element)()
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = json.decodeFromJsonElement(LibraryDocument.serializer(), element).withoutSingleNameLines()
+        return {
+            synchronized(this) {
+                synchronized(credited) { credited.clear() }
+                publish(read)
+            }
+        }
     }
 
     /** Lines saved before only lines naming several artists were kept: a single name widens nothing. */

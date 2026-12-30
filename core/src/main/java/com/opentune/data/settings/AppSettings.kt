@@ -1399,10 +1399,14 @@ object AppSettings {
 
     fun exportJson(): JsonElement = json.encodeToJsonElement(SettingsState.serializer(), _state.value)
 
-    fun importJson(element: JsonElement) {
+    fun importJson(element: JsonElement) = readBackup(element)()
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
         // A backup made before the glass styles were renamed moves to the new default as an update would.
         val s = json.decodeFromJsonElement(SettingsState.serializer(), migrateGlassStyle(element))
-        update { s }
+        // The folder of music on this phone stays its own: leave to read another's doesn't come with it.
+        return { update { here -> s.copy(library = s.library.copy(localTree = here.library.localTree, localTreeName = here.library.localTreeName)) } }
     }
 
     /** Settings saved by the previous version, one key per value. */

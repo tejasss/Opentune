@@ -337,9 +337,12 @@ object History {
      * it holds more than once is taken once, keeping the row that knows the
      * most of the listen.
      */
-    fun importJson(element: JsonElement) {
-        val read = json.decodeFromJsonElement(serializer, element)
-        _records.value = oneRowForEachPlay(read).sortedByDescending { it.playedAt }.take(MAX_RECORDS)
+    fun importJson(element: JsonElement) = readBackup(element)()
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = oneRowForEachPlay(json.decodeFromJsonElement(serializer, element)).sortedByDescending { it.playedAt }.take(MAX_RECORDS)
+        return { _records.value = read }
     }
 
     private fun oneRowForEachPlay(list: List<PlayRecord>): List<PlayRecord> {

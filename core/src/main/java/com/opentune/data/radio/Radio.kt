@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -118,6 +119,18 @@ object Radio {
         runCatching { json.decodeFromString(Saved.serializer(), f.readText()) }.getOrNull()?.let {
             _favourites.value = it.favourites
             _recent.value = it.recent
+        }
+    }
+
+    fun exportJson(): JsonElement = json.encodeToJsonElement(Saved.serializer(), Saved(_favourites.value, _recent.value))
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = json.decodeFromJsonElement(Saved.serializer(), element)
+        return {
+            _favourites.value = read.favourites
+            _recent.value = read.recent
+            save()
         }
     }
 

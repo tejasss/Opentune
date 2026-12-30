@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /** An album, playlist or artist played from its page, and when. */
 @Serializable
@@ -72,4 +73,12 @@ object ListenedCollections {
     }
 
     fun clear() { _plays.value = emptyList() }
+
+    fun exportJson(): JsonElement = json.encodeToJsonElement(serializer, _plays.value)
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = json.decodeFromJsonElement(serializer, element).take(KEPT)
+        return { _plays.value = read }
+    }
 }

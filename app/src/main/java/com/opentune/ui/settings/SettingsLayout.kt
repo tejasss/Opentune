@@ -25,7 +25,7 @@ internal val FOLDED_GROUPS = mapOf(
 )
 
 /** Subsections drawn as a card with no heading over it: the page's title already says what it is. */
-internal val UNLABELLED_GROUPS = setOf("YouTube Music", "Updates")
+internal val UNLABELLED_GROUPS = setOf("YouTube Music", "Updates", "Backup")
 
 /** Subsections whose settings sit side by side in one row instead of stacked: the two developers. */
 internal val SIDE_BY_SIDE_GROUPS = setOf("Developers")
@@ -36,6 +36,7 @@ internal val MAIN_PAGE_ONLY = setOf("Audio sources")
 /** A short line under a subsection's card, saying what it's for. */
 internal val GROUP_NOTES = mapOf(
     "YouTube Music" to "A Google account can have Personal and Brand profiles. Each has its own library, likes and history.",
+    "Backup" to "Sign-ins and downloaded songs aren't in the file: sign in again after restoring on another phone. Anyone with the file can read what's in it.",
     "Connected services" to "Each one is optional. Spotify brings over your playlists; songs still play through NepTune's own sources.",
 )
 
@@ -132,7 +133,7 @@ internal val SETTINGS_CATEGORIES = listOf(
         ),
     ),
     SettingsCategory(
-        "data", "Downloads and storage", "Download quality, offline songs, music on this phone, space used and backups", AppIcons.Storage,
+        "data", "Downloads and storage", "Download quality, offline songs, music on this phone and space used", AppIcons.Storage,
         listOf(
             "Downloads" to listOf(
                 "Downloaded songs", "Download quality", "Download on Wi-Fi only", "Stream downloaded songs",
@@ -141,7 +142,12 @@ internal val SETTINGS_CATEGORIES = listOf(
             "Smart downloads" to listOf("Smart downloads", "Keep today's mixes offline", "Smart download limit", "Smart download battery"),
             "Music on this phone" to listOf("Local music folder", "Filter non-music audio"),
             "Space used" to listOf("Song cache limit", "Clear song cache", "Cache playlists", "Clear playlist cache", "Clear image cache", "Delete downloaded updates"),
-            "Backup" to listOf("Export data", "Import data"),
+        ),
+    ),
+    SettingsCategory(
+        "backup", "Backup and restore", "Save your library, history and settings to a file, or bring them back", AppIcons.Restore,
+        listOf(
+            "Backup" to listOf("Back up now", "Restore a backup"),
         ),
     ),
     SettingsCategory(
@@ -174,7 +180,7 @@ internal val SETTINGS_HOME = listOf(
     "You" to listOf("account", "history"),
     "Listening" to listOf("audio", "playback", "lyrics"),
     "Look and feel" to listOf("look", "player", "motion"),
-    "Your music" to listOf("library", "data"),
+    "Your music" to listOf("library", "data", "backup"),
     "App" to listOf("updates", "about"),
 )
 
@@ -191,6 +197,7 @@ internal val SECTION_HOME = mapOf(
     "Local music" to "data",
     "Storage" to "data",
     "Your data" to "data",
+    "Backup" to "backup",
     "Your music server" to "account",
     "Telegram" to "account",
     "Last.fm (optional)" to "account",

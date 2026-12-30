@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Podcasts from YouTube Music: what's popular, shows to start with, search
@@ -73,10 +74,25 @@ object Podcasts {
     fun init(context: Context) {
         val f = File(context.filesDir, "podcasts.json")
         file = f
-        runCatching { json.decodeFromString(Saved.serializer(), f.readText()) }.getOrNull()?.let { s ->
-            _subscriptions.value = s.shows
-            _topicUse.value = s.topics
-            _progress.value = s.progress.associateBy { it.episode.videoId }
+        runCatching { json.decodeFromString(Saved.serializer(), f.readText()) }.getOrNull()?.let(::show)
+    }
+
+    private fun show(s: Saved) {
+        _subscriptions.value = s.shows
+        _topicUse.value = s.topics
+        _progress.value = s.progress.associateBy { it.episode.videoId }
+    }
+
+    private fun saved() = Saved(_subscriptions.value, _progress.value.values.toList(), _topicUse.value)
+
+    fun exportJson(): JsonElement = json.encodeToJsonElement(Saved.serializer(), saved())
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = json.decodeFromJsonElement(Saved.serializer(), element)
+        return {
+            show(read)
+            save()
         }
     }
 
@@ -301,7 +317,7 @@ object Podcasts {
 
     private fun save() {
         val f = file ?: return
-        val saved = Saved(_subscriptions.value, _progress.value.values.toList(), _topicUse.value)
+        val saved = saved()
         scope.launch {
             runCatching {
                 val tmp = File(f.parentFile, "${f.name}.tmp")

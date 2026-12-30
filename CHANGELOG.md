@@ -10,6 +10,10 @@ wrote one (`scripts/gen-changelog-notes.sh`), then moves it into that version's 
 
 ## [Unreleased]
 
+- Back up the app to one file, and restore it here or on another phone: Settings, Backup and
+  restore. Now with followed artists, podcasts, radio stations and your place in long episodes.
+- Restoring checks the file first and asks before it replaces anything.
+
 ## [1.8.0] - 2026-12-30
 
 - Listen together sounds better: every phone plays its own stream, untouched.
