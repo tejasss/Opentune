@@ -48,6 +48,15 @@ internal class CallHold {
         return if (!playing && now - since <= WINDOW_MS) Action.RESUME else Action.NONE
     }
 
+    /**
+     * The call took the sound output from under playback, which is paused for it now: also when
+     * Play was pressed during the call, as there's nothing to play through until it ends.
+     */
+    fun hold(now: Long) {
+        onCall = true
+        pausedAt = now
+    }
+
     /** Something else paused it for its own reason (headphones coming out): it stays paused. */
     fun release() {
         pausedAt = null
