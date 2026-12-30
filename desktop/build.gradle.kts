@@ -41,6 +41,8 @@ val sharedFromCore = listOf(
     "com/opentune/playback/AudioOutputs.kt",
     // How a shuffle is ordered, so it sounds the same here as on the phone.
     "com/opentune/playback/ShuffleOrder.kt",
+    // Rooms wait while a phone call has the music paused (never, on a desktop).
+    "com/opentune/playback/CallHold.kt",
     "com/opentune/data/history/ListeningHistoryTarget.kt",
     // The phone's listening stats, daily mixes and speed dial, fed from the desktop's own plays.
     "com/opentune/data/history/History.kt",
