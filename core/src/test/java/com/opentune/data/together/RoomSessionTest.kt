@@ -128,7 +128,7 @@ class RoomSessionTest {
     }
 
     /** Two phones in one room, the guest already in step. */
-    private suspend fun joined(): Triple<FakePlayer, FakePlayer, RoomSession> {
+    private suspend fun joined(songs: List<Song> = listOf(a, b, c)): Triple<FakePlayer, FakePlayer, RoomSession> {
         val hub = Hub()
         val code = RoomCode.generate()
         val hostPlayer = FakePlayer()
@@ -136,27 +136,49 @@ class RoomSessionTest {
         lateinit var host: RoomSession
         lateinit var guest: RoomSession
         onThread {
-            hostPlayer.playAll(listOf(a, b, c), 0, false, null, 30_000)
+            hostPlayer.playAll(songs, 0, false, null, 30_000)
             host = RoomSession(code, "Asha", true, hostPlayer, hub.transport(), MutableStateFlow(Together.Room(code, true, "Asha")), {}, scope, askToJoin = false).also { it.start() }
             guest = RoomSession(code, "Ravi", false, guestPlayer, hub.transport(), MutableStateFlow(Together.Room(code, false, "Ravi")), {}, scope).also { it.start() }
         }
         waitFor("in step") {
-            guestPlayer.currentSong.value?.videoId == a.videoId && abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) < IN_STEP_MS * 2
+            guestPlayer.currentSong.value?.videoId == a.videoId && abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) < DRIFT_MS
         }
         onThread { host.setOpen(true) }
         return Triple(hostPlayer, guestPlayer, guest)
     }
 
-    @Test fun aSmallDriftClosesWithoutASeek() = runBlocking {
-        val (hostPlayer, guestPlayer, _) = joined()
-        // Knock the guest 250 ms behind, as a slow phone or a hiccup would.
+    @Test fun aSmallDriftIsLeftAlone() = runBlocking {
+        val (_, guestPlayer, _) = joined()
+        // Knock the guest 500 ms behind, as a slow phone or a hiccup would.
         val seeksBefore = onThread {
-            guestPlayer.seekTo(guestPlayer.currentPositionMs() - 250)
+            guestPlayer.seekTo(guestPlayer.currentPositionMs() - 500)
             guestPlayer.seekCount
         }
-        waitFor("drift closed", 10_000) { abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) <= IN_STEP_MS }
-        assertEquals("closed by speed, not by seeking", seeksBefore, onThread { guestPlayer.seekCount })
-        waitFor("back to normal speed") { guestPlayer.rate == 1f }
+        kotlinx.coroutines.delay(1_500)
+        assertEquals("the song plays on untouched", seeksBefore, onThread { guestPlayer.seekCount })
+    }
+
+    @Test fun aBigDriftIsClosedByOneSeek() = runBlocking {
+        val (hostPlayer, guestPlayer, _) = joined()
+        // Its start settled, so the knock isn't read as where that landed.
+        kotlinx.coroutines.delay(1_000)
+        val seeksBefore = onThread {
+            guestPlayer.seekTo(guestPlayer.currentPositionMs() - 5_000)
+            guestPlayer.seekCount
+        }
+        waitFor("back in step") { abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) < DRIFT_MS }
+        kotlinx.coroutines.delay(1_500)
+        assertEquals(seeksBefore + 1, onThread { guestPlayer.seekCount })
+    }
+
+    @Test fun aGuestAMomentAheadAtTheEndOfASongIsntTakenBack() = runBlocking {
+        val (hostPlayer, guestPlayer, _) = joined(listOf(a.copy(durationText = "0:33"), b, c))
+        // The host is about 30 s into a 33 s song; this phone has just run on into the next.
+        onThread { guestPlayer.seekToItem(1, 0) }
+        kotlinx.coroutines.delay(1_000)
+        assertEquals(b.videoId, onThread { guestPlayer.currentSong.value?.videoId })
+        // Staying there while the host goes on with the old song isn't being a moment ahead.
+        waitFor("back with the host") { guestPlayer.currentSong.value?.videoId == hostPlayer.currentSong.value?.videoId }
     }
 
     @Test fun aGuestsButtonsActAtOnce() = runBlocking {

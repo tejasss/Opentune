@@ -3,6 +3,7 @@ package com.opentune.data.together
 import com.opentune.data.DebugLog as Log
 import com.opentune.data.model.QueueTier
 import com.opentune.data.model.Song
+import com.opentune.data.model.durationMillis
 import com.opentune.data.radio.Radio
 import com.opentune.data.together.Together.ChatLine
 import com.opentune.data.together.Together.Control
@@ -38,8 +39,6 @@ internal interface RoomPlayer {
     /** Fires when the position is moved by hand. */
     val seeks: SharedFlow<Unit>
     fun currentPositionMs(): Long
-    /** Plays a touch faster or slower than normal; 1 is normal. */
-    fun setRate(rate: Float)
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)
@@ -85,15 +84,14 @@ private const val MEMBER_TIMEOUT_MS = 45_000L
 private const val MAX_CHAT = 100
 private const val TAG = "Together"
 /**
- * How far a guest may drift before it seeks back into step. Inside this it
- * plays up to [MAX_NUDGE] faster or slower until it's within [IN_STEP_MS],
- * which can't be heard and doesn't stop the music the way a seek does.
+ * How far a guest may drift before it seeks back into step. Inside this it's
+ * left alone: the song plays as it would outside a room. It used to be played
+ * a touch faster or slower to close every small gap, and that stretching,
+ * changed several times a second, was heard as poor sound.
  */
-internal const val DRIFT_MS = 400L
-internal const val IN_STEP_MS = 25L
-private const val MAX_NUDGE = 0.05f
-/** A drift this size gets the whole [MAX_NUDGE]; smaller ones a share of it. */
-private const val NUDGE_FULL_MS = 120f
+internal const val DRIFT_MS = 1_000L
+/** Within this of a song's end, a guest already on the next one is only a moment ahead (see [RoomSession.justAhead]). */
+private const val ENDING_MS = 5_000L
 /** How often a guest checks itself against the host. */
 private const val SYNC_TICK_MS = 250L
 /** After a seek or a new song, how long to let the player settle before checking again. */
@@ -252,7 +250,6 @@ internal class RoomSession(
     private var bestRtt = Long.MAX_VALUE
     private var settleUntil = 0L
     private var holding = false
-    private var rate = 1f
     // How far ahead of the target to seek, to cover the time the seek itself
     // takes; learned from how far off each seek lands.
     private var seekLead = 150L
@@ -318,7 +315,6 @@ internal class RoomSession(
             val heir = if (hosting && !end) successor() else null
             send(if (heir != null) Msg.Handover(heir, term + 1) else if (hosting) Msg.End else Msg.Bye)
         }
-        setRate(1f)
         main.launch {
             delay(600) // let the goodbye go out
             outbox.close()
@@ -334,7 +330,6 @@ internal class RoomSession(
         roleJobs.clear()
         pingJob?.cancel()
         pingJob = null
-        setRate(1f)
         localUntil = 0
     }
 
@@ -356,13 +351,6 @@ internal class RoomSession(
     }
 
     private fun addChat(line: ChatLine) = update { it.copy(chat = (it.chat + line).takeLast(MAX_CHAT)) }
-
-    private fun setRate(r: Float) {
-        // Changes under half a percent aren't worth a call across to the player service.
-        if (kotlin.math.abs(r - rate) < 0.005f && !(r == 1f && rate != 1f)) return
-        rate = r
-        player.setRate(r)
-    }
 
     // ---------------- host ----------------
 
@@ -626,7 +614,6 @@ internal class RoomSession(
         knockingSince = System.currentTimeMillis()
         lifeAt = knockingSince
         lastAt = 0
-        setRate(1f)
         onQueue(emptyList())
         update { it.copy(phase = Phase.FindingHost, hostName = null, members = emptyList(), track = null, holding = false) }
         holding = false
@@ -814,7 +801,6 @@ internal class RoomSession(
                 if (r.phase == Phase.Live && now - lastAt > timing.hostTimeoutMs) {
                     update { it.copy(phase = Phase.LostHost) }
                     notice("Lost touch with the host")
-                    setRate(1f)
                 }
                 if (r.phase == Phase.Live && lastSeq >= 0) last?.let { follow(it, fresh = false) }
             }
@@ -924,7 +910,6 @@ internal class RoomSession(
         offset = 0
         bestRtt = Long.MAX_VALUE
         quietUntil = now + timing.clockMs
-        setRate(1f)
         update { it.copy(hostName = name) }
         measureClock()
         checkIn()
@@ -1041,8 +1026,9 @@ internal class RoomSession(
     /**
      * Brings this phone in line with the host's [s]: the same song, playing
      * or not, and the same spot. Run on each state and every [SYNC_TICK_MS].
-     * A big gap is a seek, aimed [seekLead] ahead so it lands in step; a
-     * small one is closed by playing a touch faster or slower.
+     * Only what the host does is followed: this phone streams the song itself,
+     * untouched. A gap over [DRIFT_MS] is a seek, aimed [seekLead] ahead so it
+     * lands in step; a smaller one is left.
      */
     private fun follow(s: Msg.State, fresh: Boolean) {
         val p = player
@@ -1055,7 +1041,6 @@ internal class RoomSession(
         }
         val track = s.track
         if (track == null) {
-            setRate(1f)
             if (s.private && p.playWhenReady.value && !holding) p.pause()
             return
         }
@@ -1063,9 +1048,9 @@ internal class RoomSession(
         val current = p.currentSong.value?.videoId
         if (current != track.id) {
             if (!fresh && now < settleUntil) return
+            if (justAhead(s, track, current, target)) return
             track.station?.let(Radio::played)
             s.next.forEach { t -> t.station?.let(Radio::played) }
-            setRate(1f)
             val start = if (s.playing) target + seekLead else target
             val index = p.queue.value.indexOfFirst { it.videoId == track.id }
             if (index >= 0) p.seekToItem(index, start)
@@ -1078,10 +1063,7 @@ internal class RoomSession(
         // Same song: keep what comes next the same, so the next song starts in step too.
         val after = p.upNext.value.mapNotNull { p.queue.value.getOrNull(it)?.videoId }
         if (fresh && after.take(s.next.size) != s.next.map { it.id }) p.replaceUpcoming(s.next.map { it.toSong() })
-        if (holding) {
-            setRate(1f)
-            return
-        }
+        if (holding) return
         if (s.playing) {
             // Paused for a phone call: the room is caught up with once it ends.
             if (CallHold.pausing) return
@@ -1093,22 +1075,26 @@ internal class RoomSession(
                 measureSeek = false
                 seekLead = (seekLead - drift).coerceIn(0L, 3_000L)
             }
-            when {
-                kotlin.math.abs(drift) > DRIFT_MS -> {
-                    setRate(1f)
-                    p.seekTo(target + seekLead)
-                    settleUntil = now + SETTLE_MS
-                    measureSeek = true
-                }
-                kotlin.math.abs(drift) > IN_STEP_MS -> setRate(1f - MAX_NUDGE * (drift / NUDGE_FULL_MS).coerceIn(-1f, 1f))
-                else -> setRate(1f)
+            if (kotlin.math.abs(drift) > DRIFT_MS) {
+                p.seekTo(target + seekLead)
+                settleUntil = now + SETTLE_MS
+                measureSeek = true
             }
         } else {
-            setRate(1f)
             if (p.playWhenReady.value) p.pause()
             // Paused, a seek can't be heard, so line up exactly.
             if (kotlin.math.abs(p.currentPositionMs() - s.pos) > 100) p.seekTo(s.pos)
         }
+    }
+
+    /**
+     * Whether this phone finished the host's song a moment before the host and is already
+     * into the next: it's waited for there, not taken back to the last second of the old one.
+     */
+    private fun justAhead(s: Msg.State, track: Track, current: String?, target: Long): Boolean {
+        if (!s.playing || current == null || current != s.next.firstOrNull()?.id) return false
+        val length = track.toSong().durationMillis()
+        return length > 0 && target >= length - ENDING_MS && player.currentPositionMs() < 2 * DRIFT_MS
     }
 
     /** Whether the host's [s] has caught up with what this phone is doing after a button press here. */
@@ -1133,7 +1119,6 @@ internal class RoomSession(
                 Control.Previous -> { p.skipPrevious(); Msg.Ask("prev") }
                 is Control.Seek -> { p.seekTo(control.positionMs); Msg.Ask("seek", control.positionMs) }
             }
-            setRate(1f)
             localUntil = System.currentTimeMillis() + LOCAL_MS
             send(ask)
             return true

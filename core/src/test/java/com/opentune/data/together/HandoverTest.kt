@@ -72,7 +72,7 @@ class HandoverTest {
         val ravi = phone("Ravi", timing = timing)
         waitFor("Ravi in") { ravi.room.phase == Together.Phase.Live && ravi.room.members.size == 2 }
         val meera = phone("Meera", timing = timing)
-        waitFor("everyone in step") { listOf(ravi, meera).all { p -> p.room.members.size == 3 && p.song == asha.song && abs(p.at - asha.at) < 100 } }
+        waitFor("everyone in step") { listOf(ravi, meera).all { p -> p.room.members.size == 3 && p.song == asha.song && abs(p.at - asha.at) < DRIFT_MS } }
         // Checked in, so the host knows they can take over.
         waitFor("a line") { heirs(meera.room.members, asha.id).map { it.name } == listOf("Ravi", "Meera") }
         return Triple(asha, ravi, meera)
@@ -207,7 +207,7 @@ class HandoverTest {
         assertTrue(ravi.room.askToJoin)
         assertEquals(Together.Phase.Waiting, meera.room.phase)
         onThread { ravi.session.approve(ravi.room.requests.single().id) }
-        waitFor("Meera in step with Ravi") { meera.song == ravi.song && abs(meera.at - ravi.at) < 100 }
+        waitFor("Meera in step with Ravi") { meera.song == ravi.song && abs(meera.at - ravi.at) < DRIFT_MS }
         onThread { ravi.session.remove(meera.id!!) }
         waitFor("Meera out") { meera.room.phase == Together.Phase.Ended }
         assertEquals(1, ravi.room.members.size)

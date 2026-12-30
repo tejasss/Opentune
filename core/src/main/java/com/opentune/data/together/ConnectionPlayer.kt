@@ -14,7 +14,6 @@ internal class ConnectionPlayer(private val c: PlayerConnection) : RoomPlayer {
     override val isBuffering get() = c.isBuffering
     override val seeks get() = c.seeks
     override fun currentPositionMs() = c.currentPositionMs()
-    override fun setRate(rate: Float) = c.setSyncRate(rate)
     override fun play() = c.play()
     override fun pause() = c.pause()
     override fun seekTo(positionMs: Long) = c.seekTo(positionMs)

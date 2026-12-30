@@ -70,7 +70,6 @@ class TogetherTest {
         override val seeks: SharedFlow<Unit> = MutableSharedFlow(extraBufferCapacity = 8)
         private var pos = 0L
         override fun currentPositionMs() = pos
-        override fun setRate(rate: Float) = Unit
         private fun refresh() {
             _song.value = _queue.value.getOrNull(_index.value)
             _upNext.value = ((_index.value + 1) until _queue.value.size).toList()

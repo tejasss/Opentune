@@ -60,12 +60,9 @@ internal class FakePlayer : RoomPlayer {
     private var baseAt = 0L
     var skips = 0
     var seekCount = 0
-    var rate = 1f
-        private set
 
-    override fun currentPositionMs() = if (_pwr.value) base + ((System.currentTimeMillis() - baseAt) * rate).toLong() else base
+    override fun currentPositionMs() = if (_pwr.value) base + (System.currentTimeMillis() - baseAt) else base
     private fun rebase(pos: Long) { base = pos; baseAt = System.currentTimeMillis() }
-    override fun setRate(rate: Float) { rebase(currentPositionMs()); this.rate = rate }
     private fun refresh() {
         _song.value = _queue.value.getOrNull(_index.value)
         _upNext.value = ((_index.value + 1) until _queue.value.size).toList()

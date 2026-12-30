@@ -468,9 +468,8 @@ class PlaybackService : MediaLibraryService() {
                 effects,
                 // Float where asked for, and for an exclusive USB DAC whenever the song has more
                 // than 16 bits: float carries 24-bit samples exactly, and they go out whole.
-                // Not while the song is stretched in time: Media3 changes speed and pitch, skips
-                // silence and nudges a listening room's sync only on 16-bit output, and on float
-                // it quietly plays at normal speed. The effects still run on float before that.
+                // Not while the song is stretched in time: Media3 changes speed and pitch and skips
+                // silence only on 16-bit output, and on float it quietly plays at normal speed. The effects still run on float before that.
                 floatWanted = { source ->
                     allowFloat && !stretching() && (
                             AppSettings.playback.value.floatOutput ||
@@ -847,9 +846,9 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.playback.map { Triple(it.bitPerfectUsb, it.bitPerfectOutput, it.floatOutput) }.distinctUntilChanged().collect { applyBitPerfect(reopen = true) }
         }
         scope.launch {
-            // Speed or pitch moved off normal (or back), skip silence turned on or off, a room joined
-            // or left: the output is set up again, so the song changes over at once rather than at the next.
-            combine(AppSettings.sound, AppSettings.playback, com.opentune.data.together.Together.room) { _, _, _ -> stretching() }
+            // Speed or pitch moved off normal (or back), skip silence turned on or off: the output is
+            // set up again, so the song changes over at once rather than at the next.
+            combine(AppSettings.sound, AppSettings.playback) { _, _ -> stretching() }
                 .distinctUntilChanged().drop(1).collect { rebuildOutput() }
         }
         registerReceiver(volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), VOLUME_RECEIVER_FLAGS)
@@ -3622,9 +3621,7 @@ class PlaybackService : MediaLibraryService() {
         if (reopen && (changed || mode != com.opentune.data.settings.BitPerfectOutput.OFF)) reopenOutput(player)
     }
 
-    private fun stretching(): Boolean = isStretched(
-        AppSettings.sound.value, AppSettings.playback.value.skipSilence, com.opentune.data.together.Together.room.value != null,
-    )
+    private fun stretching(): Boolean = isStretched(AppSettings.sound.value, AppSettings.playback.value.skipSilence)
 
     /**
      * The player's output set up afresh at the same place, for a change in

@@ -80,7 +80,6 @@ const webPlayer: RoomPlayer = {
   },
   buffering: () => ['loading', 'buffering'].includes(usePlayer.getState().status),
   positionMs: () => Math.max(0, (getAudio()?.currentTime ?? 0) * 1000),
-  setRate: (rate) => partyPlayer.setRate(rate),
   play: () => partyPlayer.play(),
   pause: () => partyPlayer.pause(),
   seekTo: (ms) => partyPlayer.seekTo(ms / 1000),
@@ -160,7 +159,6 @@ export function leaveRoom(): void {
   unsubscribe = null;
   session?.stop(true);
   session = null;
-  partyPlayer.setRate(1);
   useRoom.setState({ view: null });
 }
 

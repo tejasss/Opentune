@@ -156,7 +156,9 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   added by stream address, or suggested to Radio Browser. The song on air shows in the player and notification when
   the station sends it. Favourite stations are in Android Auto too.
 - **Listen together.** Start a room and share its code; friends who join
-  hear what you play, in step, each phone streaming the music itself. Everyone
+  hear what you play, in step. Only the actions travel (which song, play, pause,
+  seek, the queue); each phone streams the music itself, at its own quality, and
+  plays it untouched. Everyone
   can add songs from the room with Add songs (search, recommendations, Discover,
   played lately and likes), and the queue shows who added each one. Guests can chat,
   and the host can let everyone play, pause, seek and skip. Pausing without control pauses just for you;

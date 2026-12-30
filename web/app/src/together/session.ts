@@ -92,7 +92,6 @@ export interface RoomPlayer {
   playing(): boolean;
   buffering(): boolean;
   positionMs(): number;
-  setRate(rate: number): void;
   play(): void;
   pause(): void;
   seekTo(ms: number): void;
@@ -124,13 +123,19 @@ const HERE_MS = 10_000;
 const MEMBER_TIMEOUT_MS = 45_000;
 const HOST_TIMEOUT_MS = 25_000;
 const MAX_CHAT = 100;
-const DRIFT_MS = 400;
-const IN_STEP_MS = 25;
-const MAX_NUDGE = 0.05;
-const NUDGE_FULL_MS = 120;
+/** How far a guest may drift before it seeks back into step. Inside this the song plays untouched, as it would outside a room. */
+const DRIFT_MS = 1_000;
+/** Within this of a song's end, a guest already on the next one is only a moment ahead. */
+const ENDING_MS = 5_000;
 const SYNC_TICK_MS = 250;
 const SETTLE_MS = 500;
 const LOCAL_MS = 1_500;
+
+/** "3:33" or "1:02:03" in ms; 0 when there's no length to read. */
+function lengthMs(text: string | null | undefined): number {
+  const parts = (text ?? '').split(':').map(Number);
+  return parts.length > 1 && parts.every(Number.isFinite) ? parts.reduce((sum, p) => sum * 60 + p, 0) * 1_000 : 0;
+}
 
 /** How far into the song a guest should be right now, given the host's last [s] and the clock gap. */
 export function targetPosition(s: State, localNow: number, offsetMs: number): number {
@@ -174,7 +179,6 @@ export class RoomSession {
   private bestRtt = Number.MAX_SAFE_INTEGER;
   private settleUntil = 0;
   private holding = false;
-  private rate = 1;
   private seekLead = 150;
   private measureSeek = false;
   private localUntil = 0;
@@ -214,7 +218,6 @@ export class RoomSession {
     if (this.stopped) return;
     if (saying) this.send(this.hosting ? { t: 'end' } : { t: 'bye' });
     this.stopped = true;
-    this.setRate(1);
     this.timers.forEach(clearInterval);
     if (this.stateTimer) clearTimeout(this.stateTimer);
     // Let the goodbye go out first.
@@ -267,12 +270,6 @@ export class RoomSession {
       if (this.hosting) await this.hostHandle(event.pubkey, msg);
       else await this.guestHandle(event.pubkey, msg);
     }).catch(() => undefined);
-  }
-
-  private setRate(r: number) {
-    if (Math.abs(r - this.rate) < 0.005 && !(r === 1 && this.rate !== 1)) return;
-    this.rate = r;
-    this.player.setRate(r);
   }
 
   // ---------------- host ----------------
@@ -500,7 +497,6 @@ export class RoomSession {
       if (this.view.phase === 'live' && Date.now() - this.lastAt > HOST_TIMEOUT_MS) {
         this.update({ phase: 'lost' });
         this.notice('Lost touch with the host');
-        this.setRate(1);
       }
       if (this.view.phase === 'live' && this.last) this.follow(this.last, false);
     }, SYNC_TICK_MS));
@@ -586,14 +582,13 @@ export class RoomSession {
     }
     const track = s.track;
     if (!track) {
-      this.setRate(1);
       if (s.private && p.playing() && !this.holding) p.pause();
       return;
     }
     const target = targetPosition(s, now, this.offset);
     if (p.currentId() !== track.id) {
       if (!fresh && now < this.settleUntil) return;
-      this.setRate(1);
+      if (this.justAhead(s, track, target)) return;
       p.load([track, ...(s.next ?? [])], s.playing ? target + this.seekLead : target, !!s.playing && !this.holding);
       this.settleUntil = now + SETTLE_MS * 4; // a new song has to load first
       this.measureSeek = false;
@@ -602,7 +597,7 @@ export class RoomSession {
     const after = p.upcomingIds();
     const next = (s.next ?? []).map((t) => t.id);
     if (fresh && after.slice(0, next.length).join() !== next.join()) p.replaceUpcoming(s.next ?? []);
-    if (this.holding) return this.setRate(1);
+    if (this.holding) return;
     if (s.playing) {
       if (!p.playing()) p.play();
       if (p.buffering() || now < this.settleUntil) return;
@@ -612,17 +607,21 @@ export class RoomSession {
         this.seekLead = Math.min(3_000, Math.max(0, this.seekLead - drift));
       }
       if (Math.abs(drift) > DRIFT_MS) {
-        this.setRate(1);
         p.seekTo(target + this.seekLead);
         this.settleUntil = now + SETTLE_MS;
         this.measureSeek = true;
-      } else if (Math.abs(drift) > IN_STEP_MS) this.setRate(1 - MAX_NUDGE * Math.max(-1, Math.min(1, drift / NUDGE_FULL_MS)));
-      else this.setRate(1);
+      }
     } else {
-      this.setRate(1);
       if (p.playing()) p.pause();
       if (Math.abs(p.positionMs() - (s.pos ?? 0)) > 100) p.seekTo(s.pos ?? 0);
     }
+  }
+
+  /** Whether this device finished the host's song a moment before the host: it's waited for on the next, not taken back. */
+  private justAhead(s: State, track: RoomTrack, target: number): boolean {
+    const length = lengthMs(track.length);
+    return !!s.playing && length > 0 && this.player.currentId() === s.next?.[0]?.id
+      && target >= length - ENDING_MS && this.player.positionMs() < 2 * DRIFT_MS;
   }
 
   private agrees(s: State, now: number): boolean {
@@ -641,7 +640,6 @@ export class RoomSession {
       } else if (control.kind === 'next') ask = { t: 'ask', action: 'next' };
       else if (control.kind === 'previous') ask = { t: 'ask', action: 'prev' };
       else { p.seekTo(control.ms); ask = { t: 'ask', action: 'seek', pos: Math.round(control.ms) }; }
-      this.setRate(1);
       this.localUntil = Date.now() + LOCAL_MS;
       this.send(ask);
       return true;

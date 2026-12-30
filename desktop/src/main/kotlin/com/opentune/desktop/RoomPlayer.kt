@@ -14,8 +14,7 @@ import com.opentune.desktop.reco.shuffledForListener
 
 /**
  * The desktop's player as a Listen together room sees it ([RoomPlayer]), so a room runs here
- * exactly as on the phone. The room keeps guests in step by seeking; the desktop's engines
- * don't play a touch faster or slower, so [setRate] leaves the speed alone.
+ * exactly as on the phone.
  */
 internal object DesktopRoomPlayer : RoomPlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -37,7 +36,6 @@ internal object DesktopRoomPlayer : RoomPlayer {
     override val seeks = Player.seeks
 
     override fun currentPositionMs(): Long = Player.positionMs()
-    override fun setRate(rate: Float) = Unit
     override fun play() = Player.play()
     override fun pause() = Player.pause()
     override fun seekTo(positionMs: Long) = Player.seekTo(positionMs, byHand = false)

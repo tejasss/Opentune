@@ -80,7 +80,6 @@ function fakePlayer(track: RoomTrack | null = null) {
     playing: () => s.playing,
     buffering: () => false,
     positionMs: () => s.pos,
-    setRate: () => undefined,
     play: () => { s.playing = true; },
     pause: () => { s.playing = false; },
     seekTo: (ms) => { s.pos = ms; },

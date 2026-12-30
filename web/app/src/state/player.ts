@@ -1166,11 +1166,6 @@ export const partyPlayer = {
     audio.currentTime = Math.max(0, seconds);
     updatePositionState();
   },
-  /** The playback speed, for nudging a guest back into step without a seek; 1 is normal. */
-  setRate(rate: number): void {
-    const audio = getAudio();
-    if (audio && Math.abs(audio.playbackRate - rate) > 0.001) audio.playbackRate = rate;
-  },
   /** Replaces everything after the playing track; the playing track is left alone. */
   setUpcoming(tracks: Track[], tiers: ('user' | 'autoplay')[]): void {
     const { queue, index } = usePlayer.getState();
