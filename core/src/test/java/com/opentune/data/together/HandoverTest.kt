@@ -111,6 +111,32 @@ class HandoverTest {
         waitFor("Ravi skipped for Meera") { ravi.song == extra.videoId }
     }
 
+    @Test fun aHostCanGiveTheRoomAwayAndStay() = runBlocking {
+        val (asha, ravi, meera) = three()
+        onThread {
+            asha.session.setAdds(false)
+            asha.session.setControl(meera.id!!, true)
+        }
+        waitFor("Meera in control") { meera.room.canControl && !ravi.room.canControl && !ravi.room.adds }
+        val seeks = onThread { asha.session.makeHost(ravi.id!!); ravi.player.seekCount }
+        waitFor("Ravi hosting, the others with him", 3_000) {
+            ravi.hosts && !asha.hosts && !meera.hosts && listOf(asha, meera).all { it.room.hostName == "Ravi" && it.room.phase == Together.Phase.Live }
+        }
+        waitFor("all three in the room") { listOf(asha, ravi, meera).all { it.room.members.size == 3 } }
+        assertTrue(ravi.notices.any { it == "Asha made you the host" })
+        assertTrue("nobody had to knock", ravi.room.requests.isEmpty())
+        assertEquals("the music went straight on", seeks, onThread { ravi.player.seekCount })
+        assertTrue("what was allowed still is", meera.room.canControl && !asha.room.canControl && !asha.room.adds)
+        onThread { ravi.player.skipNext() }
+        waitFor("everyone follows Ravi") { asha.song == songs[1].videoId && meera.song == songs[1].videoId }
+        // Long enough for a silent host to be replaced: nothing changes hands again.
+        delay(3_000)
+        assertEquals(listOf(false, true, false), listOf(asha, ravi, meera).map { it.hosts })
+        // And back again.
+        onThread { ravi.session.makeHost(asha.id!!) }
+        waitFor("Asha hosts again") { asha.hosts && !ravi.hosts && meera.room.hostName == "Asha" && ravi.room.members.size == 3 }
+    }
+
     @Test fun aVanishedHostIsReplacedAndComesBackAsAGuest() = runBlocking {
         val (asha, ravi, meera) = three()
         asha.link.up = false

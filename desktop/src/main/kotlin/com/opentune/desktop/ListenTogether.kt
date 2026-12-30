@@ -291,7 +291,7 @@ private fun NowInRoom(r: Together.Room) {
     val cover = t?.thumb ?: mine?.thumbnailUrl.takeIf { r.hosting }
     val accent = coverAccent(cover)
     val base = MaterialTheme.colorScheme.background
-    val canPlay = r.hosting || (r.following && r.open)
+    val canPlay = r.hosting || (r.following && r.canControl)
     val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape)
@@ -321,6 +321,8 @@ private fun NowInRoom(r: Together.Room) {
             r.hosting && t == null && !r.hostPrivate && mine == null -> "Play anything and the room hears it."
             r.hosting -> null
             r.open -> "${r.hostName ?: "The host"} lets everyone control playback. Songs you add from any song's menu go to the room."
+            r.canControl -> "${r.hostName ?: "The host"} lets you control playback. Songs you add from any song's menu go to the room."
+            !r.adds -> "Only ${r.hostName ?: "the host"} plays, pauses, skips and adds songs."
             else -> "Only ${r.hostName ?: "the host"} plays, pauses and skips. Add songs from any song's menu: they go to the room's queue."
         }
         note?.let { Text(it, style = PageType.small, color = PageInk.text.copy(alpha = 0.7f), modifier = Modifier.padding(top = 14.dp)) }
@@ -439,7 +441,7 @@ private fun RoomSettings(r: Together.Room) {
                 "Picking a song plays it now",
                 when {
                     !picksPlayNow -> "Off: songs you pick go into the room's queue"
-                    r.open -> "On: a song you pick starts for everyone"
+                    r.canControl -> "On: a song you pick starts for everyone"
                     else -> "On, once ${r.hostName ?: "the host"} lets guests control playback. Until then songs go into the queue"
                 },
                 picksPlayNow, { Together.setPicksPlayNow(it) },

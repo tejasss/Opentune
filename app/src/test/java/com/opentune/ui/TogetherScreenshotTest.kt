@@ -164,6 +164,36 @@ class TogetherScreenshotTest {
         compose.onNodeWithText("Added by Asha").assertDoesNotExist()
     }
 
+    /** What the host can do: with a song in the queue, and with a person, by tapping them. */
+    @Test @Config(sdk = [35], qualifiers = "w411dp-h1400dp-xxhdpi", application = android.app.Application::class)
+    fun theHostRunsTheRoom() {
+        val members = listOf(Member("a", "Asha", host = true), Member("b", "Ravi", heir = Member.CAN_HOST, control = true), Member("c", "Meera", heir = Member.HOST_LAST))
+        shoot("together-room-host") { RoomView(queued.copy(hosting = true, myName = "Asha", myId = "a", members = members), onBack = {}) }
+        compose.onNodeWithContentDescription("Play Levitating now").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Take Levitating out of the queue").assertIsDisplayed()
+        compose.onNodeWithText("Guests can add songs").assertExists()
+        compose.onNodeWithText("In control").assertIsDisplayed()
+        compose.onNodeWithText("Ravi").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Can control playback").assertIsDisplayed()
+        compose.onNodeWithText("Make host").assertIsDisplayed()
+        saveTop("together-room-person")
+        // Removing still asks first.
+        compose.onNodeWithText("Remove").performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Remove Ravi?").assertExists()
+    }
+
+    /** A guest sees none of the host's buttons, nor Add songs where only the host adds. */
+    @Test fun aGuestWhoCantAddIsntOfferedIt() {
+        shoot("together-room-no-adding") { RoomView(queued.copy(adds = false), onBack = {}) }
+        compose.onNodeWithText("Add songs").assertDoesNotExist()
+        compose.onNodeWithText("Only Asha can add songs").assertExists()
+        compose.onNodeWithContentDescription("Play Levitating now").assertDoesNotExist()
+    }
+
     @Test fun addSongsOpensInTheRoom() {
         shoot("together-room-add") { RoomView(queued, onBack = {}) }
         compose.onNodeWithText("Search for songs").assertDoesNotExist()

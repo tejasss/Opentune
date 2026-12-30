@@ -161,7 +161,8 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   plays it untouched. Everyone
   can add songs from the room with Add songs (search, recommendations, Discover,
   played lately and likes), and the queue shows who added each one. Guests can chat,
-  and the host can let everyone play, pause, seek and skip. Pausing without control pauses just for you;
+  and the host can let everyone, or one person, play, pause, seek and skip, choose whether
+  guests add songs, start or take out any queued song, and make someone else the host. Pausing without control pauses just for you;
   "Catch up" puts you back in step. When the host leaves, or loses its
   connection, whoever has been in the room longest hosts from there and the
   music plays on; the room ends when its last listener leaves, or when the

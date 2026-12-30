@@ -793,10 +793,10 @@ internal fun RoomView(
             }
             if (r.queue.isNotEmpty()) {
                 item { SectionHeader("Up next") }
-                item { UpNext(r.queue) }
+                item { UpNext(r.queue, r.hosting) }
             }
             item { SectionHeader("Listening", subtitle = com.opentune.i18n.Tr.f(if (r.channel != null) "{0} in the channel" else "{0} in the room", r.members.size)) }
-            item { Members(r.members, r.myId, canRemove = r.hosting, askToJoin = r.askToJoin, speaking = speaking) }
+            item { Members(r.members, r.myId, hosting = r.hosting, open = r.open, askToJoin = r.askToJoin, speaking = speaking) }
             item { SectionHeader("Settings") }
             item { RoomSettings(r) }
             // The chat comes last, just above the island where you write.
@@ -1292,7 +1292,7 @@ private fun LiveStatus(r: Together.Room) {
 private val LIVE = Color(0xFF4CAF50)
 
 /** Whether songs can go to the room now: always for its host, and for a guest once in step. */
-private val Together.Room.canAdd get() = phase == Together.Phase.Live || hosting && phase != Together.Phase.Ended
+private val Together.Room.canAdd get() = phase == Together.Phase.Live && (adds || canControl) || hosting && phase != Together.Phase.Ended
 
 /** The Add songs sheet, putting songs in the room's queue. */
 @Composable
@@ -1310,15 +1310,18 @@ private fun AddToRoom(r: Together.Room, onDismiss: () -> Unit) {
         onAdd = { song -> if (Together.suggest(song)) sent = sent + song.videoId },
         onDismiss = onDismiss,
         basedOn = "Based on what the room is playing",
-        addLabel = if (!r.hosting && r.open && playNow) "Play for everyone" else "Add to the room's queue",
+        addLabel = if (!r.hosting && r.canControl && playNow) "Play for everyone" else "Add to the room's queue",
         // Songs only on this phone can't be heard by the others.
         accepts = { Track.of(it) != null },
     )
 }
 
-/** The next songs in the room, with who added each; one from the host's own queue says only its artist. */
+/**
+ * The next songs in the room, with who added each; one from the host's own queue says only its
+ * artist. The [host] can start any of them now, or take it out.
+ */
 @Composable
-private fun UpNext(queue: List<Track>) {
+private fun UpNext(queue: List<Track>, host: Boolean) {
     Column(Modifier.padding(vertical = GAP).roomCard().padding(vertical = 6.dp)) {
         queue.forEach { t ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1328,6 +1331,14 @@ private fun UpNext(queue: List<Track>) {
                     Text(t.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(t.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     t.by?.let { AddedBy(it) }
+                }
+                if (host) {
+                    IconButton(onClick = { Together.playFromQueue(t.id) }) {
+                        Icon(ImageVector.vectorResource(AppIcons.PlayArrow), com.opentune.i18n.Tr.f("Play {0} now", t.title), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { Together.removeFromQueue(t.id) }) {
+                        Icon(ImageVector.vectorResource(AppIcons.Close), com.opentune.i18n.Tr.f("Take {0} out of the queue", t.title), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -1381,7 +1392,8 @@ private fun NowInRoom(r: Together.Room, onAddSongs: () -> Unit) {
         }
         if (!r.hosting) {
             Text(
-                "Any song you pick elsewhere in the app goes to the room too.",
+                if (r.adds || r.canControl) "Any song you pick elsewhere in the app goes to the room too."
+                else com.opentune.i18n.Tr.f("Only {0} can add songs", r.hostName ?: com.opentune.i18n.Tr.t("the host")),
                 Modifier.padding(top = 10.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1397,8 +1409,14 @@ private fun RoomSettings(r: Together.Room) {
         if (r.hosting) {
             ToggleRow(
                 "Everyone can control playback", r.open, { Together.setOpen(it) },
-                summary = if (r.open) "Guests can play, pause, seek and skip" else "Guests can add songs; only you play, pause and skip",
+                summary = if (r.open) "Guests can play, pause, seek and skip" else "Only you, and anyone you let. Tap a person above to let them",
                 icon = ImageVector.vectorResource(AppIcons.SportsEsports),
+            )
+            RowDivider()
+            ToggleRow(
+                "Guests can add songs", r.adds, { Together.setAdds(it) },
+                summary = if (r.adds) "Songs guests pick go into the room's queue" else "Only you, and people who can control playback",
+                icon = ImageVector.vectorResource(AppIcons.PlaylistAdd),
             )
             RowDivider()
             ToggleRow(
@@ -1412,7 +1430,7 @@ private fun RoomSettings(r: Together.Room) {
                 "Picking a song plays it now", playNow, { Together.setPicksPlayNow(it) },
                 summary = when {
                     !playNow -> "Off: songs you pick go into the room's queue"
-                    r.open -> "On: a song you pick starts for everyone"
+                    r.canControl -> "On: a song you pick starts for everyone"
                     else -> com.opentune.i18n.Tr.f("On, once {0} lets guests control playback. Until then songs go into the queue", r.hostName ?: com.opentune.i18n.Tr.t("the host"))
                 },
                 icon = ImageVector.vectorResource(AppIcons.PlaylistPlay),
@@ -1422,7 +1440,8 @@ private fun RoomSettings(r: Together.Room) {
 }
 
 @Composable
-private fun Members(members: List<Member>, myId: String?, canRemove: Boolean, askToJoin: Boolean, speaking: Set<String> = emptySet()) {
+private fun Members(members: List<Member>, myId: String?, hosting: Boolean, open: Boolean, askToJoin: Boolean, speaking: Set<String> = emptySet()) {
+    var managing by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<Member?>(null) }
     val still = AppSettings.ui.collectAsState().value.reduceAnimation
     // Room around each avatar for its speaking ring.
@@ -1442,7 +1461,7 @@ private fun Members(members: List<Member>, myId: String?, canRemove: Boolean, as
                         alpha = shown.value.coerceIn(0f, 1f)
                     }
                     .widthIn(max = 76.dp).then(
-                        if (canRemove && !m.host) Modifier.clickable { removing = m } else Modifier,
+                        if (hosting && !m.host) Modifier.clickable { managing = m.id } else Modifier,
                     ),
             ) {
                 Avatar(m.name, 56.dp, speaking = m.id in speaking)
@@ -1451,10 +1470,40 @@ private fun Members(members: List<Member>, myId: String?, canRemove: Boolean, as
                 when {
                     m.host && m.id == myId -> Text("Host · You", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     m.host -> Text("Host", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    m.control && !open && m.id == myId -> Text("In control · You", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    m.control && !open -> Text("In control", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     m.id == myId -> Text("You", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
+    }
+    // Looked up each time, so it follows the room, and closes if they leave.
+    members.firstOrNull { it.id == managing && hosting && !it.host }?.let { m ->
+        com.opentune.ui.components.FloatingDialog(
+            onDismissRequest = { managing = null },
+            title = { Text(m.name) },
+            text = {
+                Column {
+                    ToggleRow(
+                        "Can control playback", open || m.control, { Together.setControl(m.id, it) },
+                        summary = if (open) "Everyone can right now" else "Play, pause, seek and skip for the room",
+                        enabled = !open,
+                    )
+                    // Someone paused for themselves would pause the room, and an older app can't host.
+                    if (m.heir == Member.CAN_HOST) {
+                        Spacer(Modifier.height(8.dp))
+                        com.opentune.ui.components.SheetButton(
+                            "Make host", tone = com.opentune.ui.components.SheetTone.Neutral, icon = ImageVector.vectorResource(AppIcons.SwapHoriz),
+                            onClick = { managing = null; Together.makeHost(m.id) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("They run the room from then on, and you stay as a guest.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = { com.opentune.ui.components.SheetButton("Remove", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { managing = null; removing = m }) },
+            dismissButton = { com.opentune.ui.components.SheetButton("Done", onClick = { managing = null }, closes = true) },
+        )
     }
     removing?.let { m ->
         com.opentune.ui.components.FloatingDialog(

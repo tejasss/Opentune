@@ -46,6 +46,7 @@ internal object DesktopRoomPlayer : RoomPlayer {
     }
     override fun replaceUpcoming(songs: List<Song>) = Player.replaceUpcoming(songs)
     override fun addToQueue(song: Song) = Player.addToQueue(listOf(song))
+    override fun removeAt(index: Int) = Player.removeAt(index)
     override fun playNow(song: Song) {
         Player.playNext(listOf(song))
         Player.skipNext()

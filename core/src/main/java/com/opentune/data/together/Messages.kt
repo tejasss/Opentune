@@ -40,6 +40,8 @@ data class Member(
     val host: Boolean = false,
     /** Whether this phone can take the room over: [CANT_HOST], [HOST_LAST] or [CAN_HOST]. */
     val heir: Int = CANT_HOST,
+    /** The host lets this one control playback, whether or not everyone may (see [Msg.State.open]). */
+    val control: Boolean = false,
 ) {
     companion object {
         /** An app from before rooms were handed over; it wouldn't know what to do. */
@@ -77,6 +79,8 @@ sealed interface Msg {
         val members: List<Member> = emptyList(),
         /** Guests may control playback, not only add songs. */
         val open: Boolean = false,
+        /** Guests may add songs to the queue. */
+        val adds: Boolean = true,
         /** Goes up each time the room changes hands; with two hosts, the higher one is the room's (see [outranks]). */
         val term: Int = 0,
         /** The host's place in line when it took over, which settles two taking over at once. */
@@ -99,8 +103,9 @@ sealed interface Msg {
     /**
      * The host leaving, or giving way to another host: [to] has the room from
      * now on. With [knock], [to]'s room has a key of its own, to knock for.
+     * With [stays], the host only gave the room to [to] and is a guest from now on.
      */
-    @Serializable @SerialName("handover") data class Handover(val to: String, val term: Int, val knock: Boolean = false) : Msg
+    @Serializable @SerialName("handover") data class Handover(val to: String, val term: Int, val knock: Boolean = false, val stays: Boolean = false) : Msg
 
     /** The host closed the room. */
     @Serializable @SerialName("end") data object End : Msg

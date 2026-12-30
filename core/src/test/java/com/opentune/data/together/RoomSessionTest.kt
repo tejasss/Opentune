@@ -147,6 +147,55 @@ class RoomSessionTest {
         return Triple(hostPlayer, guestPlayer, guest)
     }
 
+    @Test fun theHostDecidesWhoControlsAndWhoAdds() = runBlocking {
+        val hub = Hub()
+        val code = RoomCode.generate()
+        val hostPlayer = FakePlayer()
+        val guestPlayer = FakePlayer()
+        val hostState = MutableStateFlow<Together.Room?>(Together.Room(code, true, "Asha"))
+        val guestState = MutableStateFlow<Together.Room?>(Together.Room(code, false, "Ravi"))
+        lateinit var host: RoomSession
+        lateinit var guest: RoomSession
+        onThread {
+            hostPlayer.playAll(listOf(a, b, c), 0, false, null, 30_000)
+            host = RoomSession(code, "Asha", true, hostPlayer, hub.transport(), hostState, {}, scope, askToJoin = false).also { it.start() }
+            guest = RoomSession(code, "Ravi", false, guestPlayer, hub.transport(), guestState, {}, scope).also { it.start() }
+        }
+        waitFor("in the room") { guestState.value!!.phase == Together.Phase.Live && hostState.value!!.members.size == 2 }
+        val ravi = hostState.value!!.members.last().id
+        fun queued() = hostPlayer.upNext.value.map { hostPlayer.queue.value[it].videoId }
+
+        // No adding: a pick goes nowhere.
+        val pick = b.copy(videoId = "pick0000000", title = "Pick")
+        onThread { host.setAdds(false) }
+        waitFor("told") { !guestState.value!!.adds }
+        onThread { assertTrue(guest.suggest(pick)) }
+        delay(500)
+        assertEquals(listOf(b.videoId, c.videoId), onThread { queued() })
+
+        // Control for one person, though not for everyone, brings adding with it.
+        onThread { host.setControl(ravi, true) }
+        waitFor("in control") { guestState.value!!.canControl && !guestState.value!!.open }
+        onThread { guest.suggest(pick) }
+        waitFor("added") { queued() == listOf(b.videoId, c.videoId, pick.videoId) }
+
+        // The host's own hand on the queue: one out, one straight on, the rest still to come.
+        onThread { host.removeFromQueue(b.videoId) }
+        assertEquals(listOf(c.videoId, pick.videoId), onThread { queued() })
+        onThread { host.playFromQueue(pick.videoId) }
+        assertEquals(pick.videoId, onThread { hostPlayer.currentSong.value?.videoId })
+        assertEquals(listOf(c.videoId), onThread { queued() })
+        waitFor("the guest follows") { guestPlayer.currentSong.value?.videoId == pick.videoId }
+
+        onThread { guest.intercept(Together.Control.Next) }
+        waitFor("skipped for everyone") { hostPlayer.currentSong.value?.videoId == c.videoId }
+        onThread { host.setControl(ravi, false) }
+        waitFor("taken back") { !guestState.value!!.canControl }
+        onThread { guest.intercept(Together.Control.PlayPause) }
+        delay(500)
+        assertTrue("only paused for themselves", onThread { hostPlayer.playWhenReady.value })
+    }
+
     @Test fun aSmallDriftIsLeftAlone() = runBlocking {
         val (_, guestPlayer, _) = joined()
         // Knock the guest 500 ms behind, as a slow phone or a hiccup would.

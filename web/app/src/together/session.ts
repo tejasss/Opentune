@@ -34,11 +34,15 @@ export interface Member {
   id: string;
   name: string;
   host?: boolean;
+  /** The host lets this one control playback, whether or not everyone may. */
+  control?: boolean;
 }
 
 type State = {
   t: 'state'; seq: number; host: string; track?: RoomTrack | null; private?: boolean; playing?: boolean;
   pos?: number; at?: number; next?: RoomTrack[]; members?: Member[]; open?: boolean;
+  /** Guests may add songs; missing means they may. */
+  adds?: boolean;
 };
 type Msg =
   | { t: 'hello'; name: string }
@@ -46,6 +50,7 @@ type Msg =
   | { t: 'bye' }
   | State
   | { t: 'end' }
+  | { t: 'handover'; to: string; term: number; knock?: boolean; stays?: boolean }
   | { t: 'ping'; c: number }
   | { t: 'pong'; c: number; h: number; to: string }
   | { t: 'ask'; action: string; pos?: number; track?: RoomTrack | null }
@@ -76,6 +81,7 @@ export interface RoomView {
   members: Member[];
   hostName: string | null;
   open: boolean;
+  adds: boolean;
   chat: ChatLine[];
   track: RoomTrack | null;
   hostPrivate: boolean;
@@ -84,6 +90,9 @@ export interface RoomView {
   requests: Member[];
   askToJoin: boolean;
 }
+
+/** Whether this device may play, pause and skip for everyone. */
+export const canControl = (v: RoomView): boolean => v.hosting || v.open || v.members.some((m) => m.id === v.myId && !!m.control);
 
 /** What a room needs from the player. */
 export interface RoomPlayer {
@@ -196,7 +205,7 @@ export class RoomSession {
   ) {
     this.view = {
       code: code.raw, hosting, myName, myId: this.me, phase: 'connecting', relays: 0, members: [], hostName: hosting ? myName : null,
-      open: false, chat: [], track: null, hostPrivate: false, holding: false, endedReason: null, requests: [], askToJoin,
+      open: false, adds: true, chat: [], track: null, hostPrivate: false, holding: false, endedReason: null, requests: [], askToJoin,
     };
   }
 
@@ -538,7 +547,7 @@ export class RoomSession {
         const members = msg.members ?? [];
         const withMe = members.some((m) => m.id === this.me) ? members : [...members, { id: this.me, name: this.myName }];
         const previous = this.view.members;
-        this.update({ phase: 'live', hostName: msg.host, members: withMe, open: !!msg.open, track: msg.track ?? null, hostPrivate: !!msg.private });
+        this.update({ phase: 'live', hostName: msg.host, members: withMe, open: !!msg.open, adds: msg.adds !== false, track: msg.track ?? null, hostPrivate: !!msg.private });
         if (first) this.system(`You joined ${msg.host}'s room`);
         else {
           for (const m of members) if (!before.has(m.id) && m.id !== this.me) this.system(`${m.name} joined`);
@@ -548,6 +557,21 @@ export class RoomSession {
         this.follow(msg, true);
         break;
       }
+      case 'handover':
+        // The host left, or gave the room to someone else in it: they're followed from here on.
+        if (from === this.hostKey && !msg.knock && this.last) {
+          const name = this.last.members?.find((m) => m.id === msg.to)?.name ?? 'Someone';
+          this.hostKey = msg.to;
+          this.last = { ...this.last, seq: -1 };
+          this.lastAt = now;
+          // Its clock isn't the last host's.
+          this.offset = 0;
+          this.bestRtt = Number.MAX_SAFE_INTEGER;
+          for (let i = 0; i < 6; i++) setTimeout(() => { if (!this.stopped) this.send({ t: 'ping', c: Date.now() }); }, i * 300);
+          this.update({ hostName: name });
+          this.system(`${name} is hosting now`);
+        }
+        break;
       case 'end':
         if (from === this.hostKey) {
           this.update({ phase: 'ended', endedReason: `${this.view.hostName ?? 'The host'} ended the room` });
@@ -633,7 +657,7 @@ export class RoomSession {
   intercept(control: Control): boolean {
     if (this.hosting || this.view.phase !== 'live') return false;
     const p = this.player;
-    if (this.view.open) {
+    if (canControl(this.view)) {
       let ask: Msg;
       if (control.kind === 'toggle') {
         if (p.playing()) { p.pause(); ask = { t: 'ask', action: 'pause' }; } else { p.play(); ask = { t: 'ask', action: 'play' }; }
@@ -663,7 +687,11 @@ export class RoomSession {
   suggest(track: RoomTrack, now: boolean): boolean {
     if (this.hosting) return false;
     if (this.view.phase !== 'live') return false;
-    if (now && this.view.open) {
+    if (!this.view.adds && !canControl(this.view)) {
+      this.notice(`Only ${this.view.hostName ?? 'the host'} can add songs`);
+      return true;
+    }
+    if (now && canControl(this.view)) {
       this.send({ t: 'ask', action: 'now', track });
       this.notice(`Playing "${track.title}" for everyone`);
     } else {

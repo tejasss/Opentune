@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
 import { approve, createRoom, dismissEnded, joinRoom, leaveRoom, parseCode, reject, removeMember, savedName, say, setAskToJoin, setOpen, useRoom } from '@/together/room';
-import type { RoomView } from '@/together/session';
+import { canControl, type RoomView } from '@/together/session';
 import { usePlayer } from '@/state/player';
 import { Toggle } from './IntegrationSettings';
 import { settingsUi } from './settingsStyles';
@@ -154,8 +154,8 @@ function Room({ view }: { view: RoomView }) {
           </section>
         </>
       )}
-      {!view.hosting && !view.open && view.phase === 'live' && (
-        <p className={settingsUi.footer}>Songs you pick go to the room’s queue. Only {view.hostName ?? 'the host'} can change what’s playing.</p>
+      {!canControl(view) && view.phase === 'live' && (
+        <p className={settingsUi.footer}>{view.adds ? 'Songs you pick go to the room’s queue. ' : ''}Only {view.hostName ?? 'the host'} can {view.adds ? '' : 'add songs or '}change what’s playing.</p>
       )}
 
       {!ended && <Chat view={view} />}

@@ -75,6 +75,8 @@ object Together {
         val members: List<Member> = emptyList(),
         val hostName: String? = null,
         val open: Boolean = false,
+        /** Guests may add songs to the queue. */
+        val adds: Boolean = true,
         val chat: List<ChatLine> = emptyList(),
         val track: Track? = null,
         /** The next songs in the room's queue, in order, with who added each (see [Track.by]). */
@@ -95,6 +97,8 @@ object Together {
         val channel: String? = null,
     ) {
         val following get() = !hosting && phase == Phase.Live
+        /** This phone may play, pause and skip for everyone: its own room, everyone may, or the host let it. */
+        val canControl get() = hosting || open || members.any { it.id == myId && it.control }
     }
 
     /** A playback control pressed on a guest's phone. */
@@ -347,6 +351,13 @@ object Together {
     }
 
     fun setOpen(open: Boolean) = session?.setOpen(open)
+
+    // For the host (see [RoomSession]).
+    fun setAdds(on: Boolean) = session?.setAdds(on)
+    fun setControl(id: String, on: Boolean) = session?.setControl(id, on)
+    fun makeHost(id: String) = session?.makeHost(id)
+    fun removeFromQueue(track: String) = session?.removeFromQueue(track)
+    fun playFromQueue(track: String) = session?.playFromQueue(track)
 
     fun say(text: String) = session?.say(text)
 

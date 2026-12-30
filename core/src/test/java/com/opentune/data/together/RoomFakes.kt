@@ -76,6 +76,11 @@ internal class FakePlayer : RoomPlayer {
     }
     override fun replaceUpcoming(songs: List<Song>) { _queue.value = _queue.value.take(_index.value + 1) + songs; refresh() }
     override fun addToQueue(song: Song) { _queue.value = _queue.value + song; refresh() }
+    override fun removeAt(index: Int) {
+        _queue.value = _queue.value.filterIndexed { i, _ -> i != index }
+        if (index < _index.value) _index.value--
+        refresh()
+    }
     override fun playNow(song: Song) {
         _queue.value = _queue.value.take(_index.value + 1) + song + _queue.value.drop(_index.value + 1)
         seekToItem(_index.value + 1, 0)

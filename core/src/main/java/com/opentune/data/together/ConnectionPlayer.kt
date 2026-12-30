@@ -24,6 +24,7 @@ internal class ConnectionPlayer(private val c: PlayerConnection) : RoomPlayer {
         c.playAll(songs, startIndex, shuffle, source, startPositionMs, fromList = false, keepQueued = false)
     override fun replaceUpcoming(songs: List<Song>) = c.replaceUpcoming(songs)
     override fun addToQueue(song: Song) = c.addToQueue(song)
+    override fun removeAt(index: Int) = c.removeQueueItem(index)
     override fun playNow(song: Song) {
         c.playNext(song)
         c.skipNext()

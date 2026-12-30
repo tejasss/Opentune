@@ -83,6 +83,7 @@ class TogetherTest {
         }
         override fun replaceUpcoming(songs: List<Song>) { _queue.value = _queue.value.take(_index.value + 1) + songs; refresh() }
         override fun addToQueue(song: Song) { _queue.value = _queue.value + song; refresh() }
+        override fun removeAt(index: Int) = Unit
         override fun playNow(song: Song) = addToQueue(song)
         override fun skipNext() = Unit
         override fun skipPrevious() = Unit
