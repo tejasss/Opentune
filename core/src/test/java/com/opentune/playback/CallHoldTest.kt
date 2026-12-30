@@ -52,6 +52,17 @@ class CallHoldTest {
         assertEquals(Action.NONE, hold.look(inCall = false, playing = false, now = 3_000))
     }
 
+    @Test fun `an output the call took holds playback even after play was pressed`() {
+        pausedForCall()
+        assertEquals(Action.NONE, hold.look(inCall = true, playing = true, now = 3_000))
+        assertFalse(hold.holding)
+        // The output fails and the service pauses.
+        hold.hold(now = 4_000)
+        assertTrue(CallHold.pausing)
+        assertEquals(Action.NONE, hold.look(inCall = true, playing = false, now = 5_000))
+        assertEquals(Action.RESUME, hold.look(inCall = false, playing = false, now = 6_000))
+    }
+
     @Test fun `a very long call doesn't end in music`() {
         pausedForCall()
         assertEquals(Action.NONE, hold.look(inCall = false, playing = false, now = 1_001 + CallHold.WINDOW_MS))

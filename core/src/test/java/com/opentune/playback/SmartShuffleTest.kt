@@ -35,69 +35,54 @@ class SmartShuffleTest {
         assertTrue(out.take(12).none { it.videoId in before })
     }
 
-    @Test fun oneAddedSongAfterEveryFourOfTheList() {
-        val mixed = SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 7)
-        assertEquals(15, mixed.size)
-        assertEquals(listOf(4, 9, 14), mixed.indices.filter { mixed[it].smartShuffle })
-        // Every list song is there once, and only the picks are marked.
-        assertEquals(list.map { it.videoId }.toSet(), mixed.filterNot { it.smartShuffle }.map { it.videoId }.toSet())
-        assertTrue(mixed.filter { it.smartShuffle }.all { it.videoId.startsWith("r") })
-        assertEquals(listOf("r1", "r2", "r3"), mixed.filter { it.smartShuffle }.map { it.videoId })
+    /** [picks] from no song of the list, so only the drawn gaps place them. */
+    private fun unseeded(picks: List<Song>) = picks.map { it to "elsewhere" }
+
+    private fun place(songs: List<Song>, picks: List<Song>, hidden: HiddenList = HiddenList.EMPTY, seed: Int = 1) =
+        SmartShuffle.place(songs, unseeded(picks), hidden, kotlin.random.Random(seed))
+
+    /** The list songs before each added one, counted from the added one before it. */
+    private fun gaps(queue: List<Song>): List<Int> {
+        var since = 0
+        return queue.mapNotNull { if (it.smartShuffle) since.also { since = 0 } else { since++; null } }
     }
 
-    @Test fun theSameSeedGivesTheSameOrderAndTheListOrderDoesntDependOnThePicks() {
-        val a = SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 42)
-        val b = SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 42)
-        assertEquals(a, b)
-        // The queue is shuffled first with no picks; the picks slot in later without moving anything.
-        val alone = SmartShuffle.mix(list, emptyList(), HiddenList.EMPTY, seed = 42)
-        assertEquals(alone, a.filterNot { it.smartShuffle })
-        assertTrue(alone.none { it.smartShuffle })
-        assertTrue(SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 43) != a)
+    @Test fun addedSongsComeAtUnevenGaps() {
+        val long = (1..400).map { song("l$it") }
+        val many = (1..400).map { song("r$it") }
+        val out = place(long, many)
+        // Every list song is there once, in its order.
+        assertEquals(long, out.filterNot { it.smartShuffle })
+        val gaps = (1..20).flatMap { gaps(place(long, many, seed = it)) }
+        assertEquals((SmartShuffle.MIN_BETWEEN..SmartShuffle.MAX_BETWEEN).toSet(), gaps.toSet())
+        // Still about one to every four.
+        assertTrue(gaps.average() in 3.5..4.5)
+        assertTrue(place(long, many, seed = 2) != out)
+        assertEquals(place(long, many), out)
     }
 
     @Test fun picksRespectTheHiddenListAndSkipWhatTheListHas() {
         val hidden = HiddenList(listOf(HiddenSong("r1", "", "")), listOf(HiddenArtist("Pritam")))
         val picks = listOf(song("r1"), song("l3"), song("r2", "Pritam, KK"), song("r3"), song("r3"), song("r4"))
-        val mixed = SmartShuffle.mix(list, picks, hidden, seed = 1)
-        assertEquals(listOf("r3", "r4"), mixed.filter { it.smartShuffle }.map { it.videoId })
-        assertEquals(list.size + 2, mixed.size)
+        val long = (1..40).map { song("l$it") }
+        val out = place(long, picks, hidden)
+        assertEquals(listOf("r3", "r4"), out.filter { it.smartShuffle }.map { it.videoId })
+        assertEquals(long.size + 2, out.size)
     }
 
     @Test fun theListIsNeverFilteredOrCutShort() {
         val hidden = HiddenList(listOf(HiddenSong("l1", "", "")), listOf(HiddenArtist("Artist l2")))
-        val mixed = SmartShuffle.mix(list, listOf(song("r1")), hidden, seed = 3)
-        // The user's own songs stay even when hidden; one pick, then the rest of the list.
-        assertEquals(list.size + 1, mixed.size)
-        assertTrue(mixed.any { it.videoId == "l1" } && mixed.any { it.videoId == "l2" })
-        assertEquals(4, mixed.indexOfFirst { it.smartShuffle })
+        val out = place(list, listOf(song("r1")), hidden)
+        // The user's own songs stay even when hidden.
+        assertEquals(list, out.filterNot { it.smartShuffle })
+        assertEquals(list.size + 1, out.size)
     }
 
-    @Test fun aShortListGetsWhatFits() {
-        assertEquals(3, SmartShuffle.mix(list.take(3), recs, HiddenList.EMPTY, seed = 1).size)
-        assertEquals(emptyList<Song>(), SmartShuffle.mix(emptyList(), recs, HiddenList.EMPTY, seed = 1))
-        // A song marked by an earlier smart shuffle counts as the list's own when it's in the list.
-        val again = SmartShuffle.mix(list.take(4).map { it.copy(smartShuffle = true) }, recs, HiddenList.EMPTY, seed = 1)
-        assertEquals(listOf(false, false, false, false, true), again.map { it.smartShuffle })
-    }
-
-    @Test fun insertionsSlotThePicksIntoTheQueueAsItIs() {
-        val mixed = SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 5)
-        val upcoming = mixed.filterNot { it.smartShuffle }.map { it.videoId }
-        val plan = SmartShuffle.insertions(upcoming, mixed)!!
-        assertEquals(listOf(4, 9, 14), plan.map { it.first })
-        // Inserted in order, they rebuild the mix.
-        val queue = upcoming.toMutableList()
-        plan.forEach { (at, s) -> queue.add(at, s.videoId) }
-        assertEquals(mixed.map { it.videoId }, queue)
-    }
-
-    @Test fun aQueueChangedMeanwhileIsNotPatchedBlindly() {
-        val mixed = SmartShuffle.mix(list, recs, HiddenList.EMPTY, seed = 5)
-        val upcoming = mixed.filterNot { it.smartShuffle }.map { it.videoId }
-        assertNull(SmartShuffle.insertions(upcoming.drop(1), mixed))
-        assertNull(SmartShuffle.insertions(upcoming + "added", mixed))
-        assertNull(SmartShuffle.insertions(upcoming.reversed(), mixed))
+    @Test fun aShortListStillGetsAPick() {
+        for (size in 1..3) for (seed in 0 until 30) {
+            assertTrue(place(list.take(size), recs, seed = seed).any { it.smartShuffle })
+        }
+        assertEquals(emptyList<Song>(), place(emptyList(), recs))
     }
 
     @Test fun turningItOffRemovesOnlyAddedSongsNotKept() {

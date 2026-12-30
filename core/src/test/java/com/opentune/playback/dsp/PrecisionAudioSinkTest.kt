@@ -22,6 +22,7 @@ class PrecisionAudioSinkTest {
         val received = mutableListOf<ByteArray>()
         val buffers = mutableListOf<ByteBuffer>()
         var accepting = true
+        val volumes = mutableListOf<Float>()
 
         val sink: AudioSink = Proxy.newProxyInstance(AudioSink::class.java.classLoader, arrayOf(AudioSink::class.java)) { _, m, args ->
             when (m.name) {
@@ -38,6 +39,7 @@ class PrecisionAudioSinkTest {
                         true
                     }
                 }
+                "setVolume" -> { volumes += args[0] as Float; null }
                 "isEnded", "hasPendingData", "supportsFormat" -> false
                 else -> if (m.returnType == java.lang.Boolean.TYPE) false else if (m.returnType == java.lang.Long.TYPE) 0L else if (m.returnType == Integer.TYPE) 0 else null
             }
@@ -65,6 +67,33 @@ class PrecisionAudioSinkTest {
         val out = shorts(d.received.single())
         assertEquals(400, out.size)
         assertTrue(out.all { it in 16382..16385 })
+    }
+
+    /** Talk in a room turns the output down at once, over whatever the player's own volume is, and leaves the samples be. */
+    @Test fun talkTurnsTheOutputDownAndBack() {
+        val d = Delegate(takesFloat = false)
+        val sink = PrecisionAudioSink(d.sink, DspAudioProcessor(), floatWanted = { false })
+        sink.configure(config(C.ENCODING_PCM_16BIT))
+        try {
+            sink.setVolume(0.5f)
+            PrecisionAudioSink.talkGain = 0.3f
+            val input = pcm(8) { repeat(4) { putShort(1000) } }
+            assertTrue(sink.handleBuffer(input, 0, 1))
+            assertEquals(0.15f, d.volumes.last(), 1e-4f)
+            assertSame("the samples untouched", input, d.buffers.single())
+            // A fade of the player's own goes on under it.
+            sink.setVolume(1f)
+            assertEquals(0.3f, d.volumes.last(), 1e-4f)
+            // Back up, even with nothing more to write (a song's last seconds).
+            PrecisionAudioSink.talkGain = 1f
+            sink.getCurrentPositionUs(true)
+            assertEquals(1f, d.volumes.last(), 1e-4f)
+            val calls = d.volumes.size
+            sink.getCurrentPositionUs(true)
+            assertEquals("only told when it changes", calls, d.volumes.size)
+        } finally {
+            PrecisionAudioSink.talkGain = 1f
+        }
     }
 
     @Test fun nothingToDoMeansTheSamplesGoThroughUntouched() {

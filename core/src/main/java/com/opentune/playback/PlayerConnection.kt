@@ -7,7 +7,6 @@ import android.view.TextureView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -1034,18 +1033,6 @@ class PlayerConnection(private val context: Context) {
 
     /** See [PositionSteadier]; on where the app asks for it ([PlaybackHooks.steadyPosition]). */
     private val steadier = PositionSteadier()
-
-    /**
-     * Plays at [rate] times the Remix speed, pitch unchanged. Listening
-     * together nudges this a few percent either way to close a small gap
-     * with the host without the jump of a seek; 1 puts it back.
-     */
-    fun setSyncRate(rate: Float) {
-        val c = controller ?: return
-        val sound = com.opentune.data.settings.AppSettings.sound.value
-        val speed = sound.speed * rate
-        if (kotlin.math.abs(c.playbackParameters.speed - speed) > 0.001f) c.playbackParameters = PlaybackParameters(speed, sound.pitch)
-    }
 
     fun bufferedPositionMs(): Long = controller?.bufferedPosition ?: 0L
 

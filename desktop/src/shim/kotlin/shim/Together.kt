@@ -59,6 +59,10 @@ object Together {
         val members: List<Member> = emptyList(),
         val hostName: String? = null,
         val open: Boolean = false,
+        /** Guests may add songs to the queue. */
+        val adds: Boolean = true,
+        /** The room can be talked in (see [Msg.State.calls]). */
+        val calls: Boolean = true,
         val chat: List<ChatLine> = emptyList(),
         val track: Track? = null,
         val hostPrivate: Boolean = false,
@@ -75,6 +79,8 @@ object Together {
         val talking: List<String> = emptyList(),
     ) {
         val following get() = !hosting && phase == Phase.Live
+        /** This phone may play, pause and skip for everyone: its own room, everyone may, or the host let it. */
+        val canControl get() = hosting || open || members.any { it.id == myId && it.control }
     }
 
     /** A playback control pressed on a guest's phone. */

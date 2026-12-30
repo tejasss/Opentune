@@ -2,7 +2,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { describe, expect, it } from 'vitest';
 import { fromHex, newPrivateKey, publicKeyOf, RoomCode, RoomKey, sha256, sharedSecret, toHex } from './crypto';
 import { signedEvent, type NostrEvent } from './nostr';
-import { RoomSession, type RoomPlayer, type RoomTrack, type RoomView, type TransportFactory } from './session';
+import { RoomSession, type RoomPlayer, type RoomTrack, type RoomView, type TransportFactory, canControl } from './session';
 
 describe('room code, as the Android app makes it', () => {
   // Made in Python with hashlib and cryptography, the same calls as RoomCode.kt's javax.crypto:
@@ -80,7 +80,6 @@ function fakePlayer(track: RoomTrack | null = null) {
     playing: () => s.playing,
     buffering: () => false,
     positionMs: () => s.pos,
-    setRate: () => undefined,
     play: () => { s.playing = true; },
     pause: () => { s.playing = false; },
     seekTo: (ms) => { s.pos = ms; },
@@ -137,5 +136,42 @@ describe('a room', () => {
     hosting.stop(true);
     await until(() => guestView?.phase === 'ended');
     joining.stop(false);
+  }, 20_000);
+
+  it('follows the room to a new host, and respects who may add', async () => {
+    const code = await RoomCode.of(RoomCode.generate());
+    const transport = bus();
+    const song = { id: 'dQw4w9WgXcQ', title: 'Song', artist: 'Artist', thumb: null, length: '3:33', album: null };
+    const host = fakePlayer(song);
+    host.s.playing = true;
+    let hostView: RoomView | null = null;
+    let guestView: RoomView | null = null;
+    const notices: string[] = [];
+    const hosting = new RoomSession(code, 'Host', true, host.player, (v) => (hostView = v), () => undefined, false, transport);
+    const guest = new RoomSession(code, 'Guest', false, fakePlayer().player, (v) => (guestView = v), (n) => notices.push(n), true, transport);
+    const heir = new RoomSession(code, 'Heir', false, fakePlayer().player, () => undefined, () => undefined, true, transport);
+    await hosting.start();
+    await guest.start();
+    await heir.start();
+    await until(() => hostView?.members.length === 3 && guestView?.members.length === 3);
+    const id = (name: string) => hostView!.members.find((m) => m.name === name)!.id;
+
+    // Only the Android app hosts with these, so its messages are said here by hand.
+    const say = (from: RoomSession, m: object) => (from as unknown as { send(m: object): void }).send(m);
+    const members = [{ id: id('Heir'), name: 'Heir', host: true }, { id: id('Guest'), name: 'Guest' }];
+    say(hosting, { t: 'handover', to: id('Heir'), term: 1, stays: true });
+    await until(() => guestView?.hostName === 'Heir');
+    say(heir, { t: 'state', seq: 1, host: 'Heir', track: song, playing: true, pos: 0, at: Date.now(), adds: false, members });
+    await until(() => guestView?.adds === false);
+    expect(guestView!.phase).toBe('live');
+    guest.suggest({ ...song, id: 'aaaaaaaaaaa' }, false);
+    expect(notices.at(-1)).toBe('Only Heir can add songs');
+
+    // Let to control, though not everyone is, it may add as well.
+    say(heir, { t: 'state', seq: 2, host: 'Heir', track: song, playing: true, pos: 0, at: Date.now(), adds: false, members: [members[0], { ...members[1], control: true }] });
+    await until(() => canControl(guestView!));
+    guest.suggest({ ...song, id: 'aaaaaaaaaaa', title: 'Picked' }, false);
+    expect(notices.at(-1)).toBe('Sent "Picked" to the room');
+    [hosting, guest, heir].forEach((r) => r.stop(false));
   }, 20_000);
 });

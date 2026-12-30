@@ -128,7 +128,7 @@ class RoomSessionTest {
     }
 
     /** Two phones in one room, the guest already in step. */
-    private suspend fun joined(): Triple<FakePlayer, FakePlayer, RoomSession> {
+    private suspend fun joined(songs: List<Song> = listOf(a, b, c)): Triple<FakePlayer, FakePlayer, RoomSession> {
         val hub = Hub()
         val code = RoomCode.generate()
         val hostPlayer = FakePlayer()
@@ -136,27 +136,98 @@ class RoomSessionTest {
         lateinit var host: RoomSession
         lateinit var guest: RoomSession
         onThread {
-            hostPlayer.playAll(listOf(a, b, c), 0, false, null, 30_000)
+            hostPlayer.playAll(songs, 0, false, null, 30_000)
             host = RoomSession(code, "Asha", true, hostPlayer, hub.transport(), MutableStateFlow(Together.Room(code, true, "Asha")), {}, scope, askToJoin = false).also { it.start() }
             guest = RoomSession(code, "Ravi", false, guestPlayer, hub.transport(), MutableStateFlow(Together.Room(code, false, "Ravi")), {}, scope).also { it.start() }
         }
         waitFor("in step") {
-            guestPlayer.currentSong.value?.videoId == a.videoId && abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) < IN_STEP_MS * 2
+            guestPlayer.currentSong.value?.videoId == a.videoId && abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) < DRIFT_MS
         }
         onThread { host.setOpen(true) }
         return Triple(hostPlayer, guestPlayer, guest)
     }
 
-    @Test fun aSmallDriftClosesWithoutASeek() = runBlocking {
-        val (hostPlayer, guestPlayer, _) = joined()
-        // Knock the guest 250 ms behind, as a slow phone or a hiccup would.
+    @Test fun theHostDecidesWhoControlsAndWhoAdds() = runBlocking {
+        val hub = Hub()
+        val code = RoomCode.generate()
+        val hostPlayer = FakePlayer()
+        val guestPlayer = FakePlayer()
+        val hostState = MutableStateFlow<Together.Room?>(Together.Room(code, true, "Asha"))
+        val guestState = MutableStateFlow<Together.Room?>(Together.Room(code, false, "Ravi"))
+        lateinit var host: RoomSession
+        lateinit var guest: RoomSession
+        onThread {
+            hostPlayer.playAll(listOf(a, b, c), 0, false, null, 30_000)
+            host = RoomSession(code, "Asha", true, hostPlayer, hub.transport(), hostState, {}, scope, askToJoin = false).also { it.start() }
+            guest = RoomSession(code, "Ravi", false, guestPlayer, hub.transport(), guestState, {}, scope).also { it.start() }
+        }
+        waitFor("in the room") { guestState.value!!.phase == Together.Phase.Live && hostState.value!!.members.size == 2 }
+        val ravi = hostState.value!!.members.last().id
+        fun queued() = hostPlayer.upNext.value.map { hostPlayer.queue.value[it].videoId }
+
+        // No adding: a pick goes nowhere.
+        val pick = b.copy(videoId = "pick0000000", title = "Pick")
+        onThread { host.setAdds(false) }
+        waitFor("told") { !guestState.value!!.adds }
+        onThread { assertTrue(guest.suggest(pick)) }
+        delay(500)
+        assertEquals(listOf(b.videoId, c.videoId), onThread { queued() })
+
+        // Control for one person, though not for everyone, brings adding with it.
+        onThread { host.setControl(ravi, true) }
+        waitFor("in control") { guestState.value!!.canControl && !guestState.value!!.open }
+        onThread { guest.suggest(pick) }
+        waitFor("added") { queued() == listOf(b.videoId, c.videoId, pick.videoId) }
+
+        // The host's own hand on the queue: one out, one straight on, the rest still to come.
+        onThread { host.removeFromQueue(b.videoId) }
+        assertEquals(listOf(c.videoId, pick.videoId), onThread { queued() })
+        onThread { host.playFromQueue(pick.videoId) }
+        assertEquals(pick.videoId, onThread { hostPlayer.currentSong.value?.videoId })
+        assertEquals(listOf(c.videoId), onThread { queued() })
+        waitFor("the guest follows") { guestPlayer.currentSong.value?.videoId == pick.videoId }
+
+        onThread { guest.intercept(Together.Control.Next) }
+        waitFor("skipped for everyone") { hostPlayer.currentSong.value?.videoId == c.videoId }
+        onThread { host.setControl(ravi, false) }
+        waitFor("taken back") { !guestState.value!!.canControl }
+        onThread { guest.intercept(Together.Control.PlayPause) }
+        delay(500)
+        assertTrue("only paused for themselves", onThread { hostPlayer.playWhenReady.value })
+    }
+
+    @Test fun aSmallDriftIsLeftAlone() = runBlocking {
+        val (_, guestPlayer, _) = joined()
+        // Knock the guest 500 ms behind, as a slow phone or a hiccup would.
         val seeksBefore = onThread {
-            guestPlayer.seekTo(guestPlayer.currentPositionMs() - 250)
+            guestPlayer.seekTo(guestPlayer.currentPositionMs() - 500)
             guestPlayer.seekCount
         }
-        waitFor("drift closed", 10_000) { abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) <= IN_STEP_MS }
-        assertEquals("closed by speed, not by seeking", seeksBefore, onThread { guestPlayer.seekCount })
-        waitFor("back to normal speed") { guestPlayer.rate == 1f }
+        kotlinx.coroutines.delay(1_500)
+        assertEquals("the song plays on untouched", seeksBefore, onThread { guestPlayer.seekCount })
+    }
+
+    @Test fun aBigDriftIsClosedByOneSeek() = runBlocking {
+        val (hostPlayer, guestPlayer, _) = joined()
+        // Its start settled, so the knock isn't read as where that landed.
+        kotlinx.coroutines.delay(1_000)
+        val seeksBefore = onThread {
+            guestPlayer.seekTo(guestPlayer.currentPositionMs() - 5_000)
+            guestPlayer.seekCount
+        }
+        waitFor("back in step") { abs(guestPlayer.currentPositionMs() - hostPlayer.currentPositionMs()) < DRIFT_MS }
+        kotlinx.coroutines.delay(1_500)
+        assertEquals(seeksBefore + 1, onThread { guestPlayer.seekCount })
+    }
+
+    @Test fun aGuestAMomentAheadAtTheEndOfASongIsntTakenBack() = runBlocking {
+        val (hostPlayer, guestPlayer, _) = joined(listOf(a.copy(durationText = "0:33"), b, c))
+        // The host is about 30 s into a 33 s song; this phone has just run on into the next.
+        onThread { guestPlayer.seekToItem(1, 0) }
+        kotlinx.coroutines.delay(1_000)
+        assertEquals(b.videoId, onThread { guestPlayer.currentSong.value?.videoId })
+        // Staying there while the host goes on with the old song isn't being a moment ahead.
+        waitFor("back with the host") { guestPlayer.currentSong.value?.videoId == hostPlayer.currentSong.value?.videoId }
     }
 
     @Test fun aGuestsButtonsActAtOnce() = runBlocking {
@@ -441,5 +512,83 @@ class RoomSessionTest {
         assertEquals(1, guestState.value!!.chat.count { it.voice != null })
         // The guest sees its own note in its chat too.
         assertTrue(guestState.value!!.chat.any { it.mine && it.voice?.id?.endsWith("/note1") == true })
+    }
+
+    private class Talkers(val host: RoomSession, val guest: RoomSession, val hostState: MutableStateFlow<Together.Room?>, val guestState: MutableStateFlow<Together.Room?>,
+                          val heard: MutableList<Int>)
+
+    /** A room whose host hears its guest: [Talkers.heard] is how many frames came in each piece. */
+    private suspend fun talkers(): Talkers {
+        val hub = Hub()
+        val code = RoomCode.generate()
+        val heard = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val hostState = MutableStateFlow<Together.Room?>(Together.Room(code, true, "Asha"))
+        val guestState = MutableStateFlow<Together.Room?>(Together.Room(code, false, "Ravi"))
+        val t = onThread {
+            val player = FakePlayer().also { it.playAll(listOf(a), 0, false, null, 0) }
+            Talkers(
+                RoomSession(code, "Asha", true, player, hub.transport(), hostState, {}, scope, askToJoin = false, talkSink = { _, _, _, frames, _ -> heard += frames.size }).also { it.start() },
+                RoomSession(code, "Ravi", false, FakePlayer(), hub.transport(), guestState, {}, scope).also { it.start() },
+                hostState, guestState, heard,
+            )
+        }
+        waitFor("in") { guestState.value!!.phase == Together.Phase.Live && guestState.value!!.members.size == 2 && hostState.value!!.members.size == 2 }
+        return t
+    }
+
+    private fun RoomSession.talk(id: String, seq: Int, frames: Int, last: Boolean = false) =
+        sendVoice(id, seq, if (seq == 0) byteArrayOf(0x14, 0x08) else null, List(frames) { ByteArray(20) { 1 } }, 0, last, live = true, allFrames = emptyList(), allCfg = null)
+
+    @Test fun aLostPieceOfTalkDoesntSilenceTheRest() = runBlocking {
+        val t = talkers()
+        // Piece 1 never comes.
+        onThread { t.guest.talk("s1", 0, 5); t.guest.talk("s1", 2, 3); t.guest.talk("s1", 3, 2, last = true) }
+        waitFor("the rest of it", 3_000) { t.heard.toList() == listOf(5, 3, 2) }
+        waitFor("over") { t.hostState.value!!.talking.isEmpty() }
+        // The very first piece lost, with the codec's setup in it: known from what was said before.
+        onThread { t.guest.talk("s2", 1, 4, last = true) }
+        waitFor("still heard", 3_000) { t.heard.toList() == listOf(5, 3, 2, 4) }
+        // One only a little late is waited for, and heard in its place.
+        onThread { t.guest.talk("s3", 0, 1); t.guest.talk("s3", 2, 3, last = true) }
+        delay(100)
+        onThread { t.guest.talk("s3", 1, 2) }
+        waitFor("in order", 3_000) { t.heard.toList().takeLast(3) == listOf(1, 2, 3) }
+    }
+
+    @Test fun theRoomSeesWhosInTheCallAndTheHostRunsIt() = runBlocking {
+        val t = talkers()
+        fun seen(state: MutableStateFlow<Together.Room?>, name: String) = state.value!!.members.first { it.name == name }.call
+        onThread { t.guest.setCall(Member.IN_CALL) }
+        waitFor("Ravi in the call") { seen(t.hostState, "Ravi") == Member.IN_CALL && seen(t.guestState, "Ravi") == Member.IN_CALL }
+        onThread { t.host.setCall(Member.CALL_MUTED) }
+        waitFor("Asha in it, muted") { seen(t.guestState, "Asha") == Member.CALL_MUTED }
+
+        // Muted by the host: the guest's app knows, and what it says anyway isn't sent.
+        val ravi = t.guestState.value!!.myId!!
+        onThread { t.host.setSilenced(ravi, true) }
+        waitFor("told") { t.guestState.value!!.silenced }
+        onThread { t.guest.talk("m1", 0, 5, last = true) }
+        delay(500)
+        assertTrue(t.heard.isEmpty())
+        onThread { t.host.setSilenced(ravi, false) }
+        waitFor("told again") { !t.guestState.value!!.silenced }
+        onThread { t.guest.talk("m2", 0, 5, last = true) }
+        waitFor("heard again") { t.heard.toList() == listOf(5) }
+
+        // The call off, for everyone.
+        onThread { t.host.setCalls(false) }
+        waitFor("off") { !t.guestState.value!!.calls }
+        onThread { t.guest.talk("m3", 0, 5, last = true) }
+        delay(500)
+        assertEquals(listOf(5), t.heard.toList())
+    }
+
+    @Test fun anAppThatDoesntKnowItsMutedIsntHeardEither() = runBlocking {
+        val t = talkers()
+        val ravi = t.guestState.value!!.myId!!
+        // Said just as the host mutes them, before word of it reaches them.
+        onThread { t.host.setSilenced(ravi, true); t.guest.talk("x", 0, 5, last = true) }
+        delay(700)
+        assertTrue(t.heard.isEmpty())
     }
 }

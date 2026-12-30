@@ -468,9 +468,8 @@ class PlaybackService : MediaLibraryService() {
                 effects,
                 // Float where asked for, and for an exclusive USB DAC whenever the song has more
                 // than 16 bits: float carries 24-bit samples exactly, and they go out whole.
-                // Not while the song is stretched in time: Media3 changes speed and pitch, skips
-                // silence and nudges a listening room's sync only on 16-bit output, and on float
-                // it quietly plays at normal speed. The effects still run on float before that.
+                // Not while the song is stretched in time: Media3 changes speed and pitch and skips
+                // silence only on 16-bit output, and on float it quietly plays at normal speed. The effects still run on float before that.
                 floatWanted = { source ->
                     allowFloat && !stretching() && (
                             AppSettings.playback.value.floatOutput ||
@@ -847,9 +846,9 @@ class PlaybackService : MediaLibraryService() {
             AppSettings.playback.map { Triple(it.bitPerfectUsb, it.bitPerfectOutput, it.floatOutput) }.distinctUntilChanged().collect { applyBitPerfect(reopen = true) }
         }
         scope.launch {
-            // Speed or pitch moved off normal (or back), skip silence turned on or off, a room joined
-            // or left: the output is set up again, so the song changes over at once rather than at the next.
-            combine(AppSettings.sound, AppSettings.playback, com.opentune.data.together.Together.room) { _, _, _ -> stretching() }
+            // Speed or pitch moved off normal (or back), skip silence turned on or off: the output is
+            // set up again, so the song changes over at once rather than at the next.
+            combine(AppSettings.sound, AppSettings.playback) { _, _ -> stretching() }
                 .distinctUntilChanged().drop(1).collect { rebuildOutput() }
         }
         registerReceiver(volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), VOLUME_RECEIVER_FLAGS)
@@ -908,23 +907,73 @@ class PlaybackService : MediaLibraryService() {
                 return@collectLatest
             }
             while (player.playWhenReady || callHold.holding) {
-                // While casting, the sound is on another device: left as it was.
-                val inCall = inCall() && castMirror?.active != true
-                when (callHold.look(inCall, player.playWhenReady, SystemClock.elapsedRealtime())) {
-                    CallHold.Action.PAUSE -> {
-                        Log.i(TAG, "A call began; pausing until it ends")
-                        player.pause()
-                    }
-                    CallHold.Action.RESUME -> if (player.mediaItemCount > 0) {
-                        Log.i(TAG, "The call ended; resuming")
-                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                        player.play()
-                    }
-                    CallHold.Action.NONE -> Unit
-                }
+                lookForCall(player)
                 delay(CALL_LOOK_MS)
             }
         }
+    }
+
+    /** One look at the phone, and what [callHold] makes of it. */
+    private fun lookForCall(player: ExoPlayer) {
+        when (callHold.look(callHere(), player.playWhenReady, SystemClock.elapsedRealtime())) {
+            CallHold.Action.PAUSE -> {
+                Log.i(TAG, "A call began; pausing until it ends")
+                player.pause()
+            }
+            CallHold.Action.RESUME -> if (player.mediaItemCount > 0) {
+                Log.i(TAG, "The call ended; resuming")
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.play()
+            }
+            CallHold.Action.NONE -> Unit
+        }
+    }
+
+    /** On a call that has this phone's sound. While casting, the sound is on another device: left as it was. */
+    private fun callHere(): Boolean = inCall() && castMirror?.active != true
+
+    /** The song whose sound output last failed, and how many times it has been tried again. */
+    private var outputTries: Pair<String, Int> = "" to 0
+    private var outputRetry: Job? = null
+
+    /**
+     * Keeps the song, and its place, when the sound output fails or a call is on (see
+     * [OutputFailure]); true when that's all there is to do about [error]. Nothing is prepared
+     * during a call: that asks for audio focus, which Media3 takes as given (see [CallHold]),
+     * and the song set off again into an output it couldn't have.
+     */
+    private fun keepThroughOutputFailure(player: ExoPlayer, error: PlaybackException): Boolean {
+        // The error can come before the next look has noticed the call.
+        if (player.playWhenReady) lookForCall(player)
+        val id = player.currentMediaItem?.mediaId ?: return false
+        val tries = if (outputTries.first == id) outputTries.second else 0
+        return when (OutputFailure.decide(OutputFailure.of(error), callHold.holding, callHere(), tries)) {
+            OutputFailure.Action.HOLD -> {
+                Log.w(TAG, "Keeping $id until the call ends, after ${error.errorCodeName}")
+                holdForCall(player)
+                true
+            }
+            OutputFailure.Action.RETRY -> {
+                Log.w(TAG, "The sound output failed on $id (${error.errorCodeName}); trying it again (${tries + 1})")
+                outputTries = id to tries + 1
+                outputRetry?.cancel()
+                outputRetry = scope.launch {
+                    delay(OutputFailure.RETRY_DELAYS_MS[tries])
+                    if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@launch
+                    // A call can take the output a moment before the phone says there's one.
+                    if (callHold.holding || callHere()) holdForCall(player) else player.prepare()
+                }
+                true
+            }
+            OutputFailure.Action.PASS -> false
+        }
+    }
+
+    /** Paused until the call ends; a song paused by hand is only left as it is. */
+    private fun holdForCall(player: ExoPlayer) {
+        if (!player.playWhenReady) return
+        callHold.hold(SystemClock.elapsedRealtime())
+        player.pause()
     }
 
     /** Ringing, or on a phone or internet call. */
@@ -3572,9 +3621,7 @@ class PlaybackService : MediaLibraryService() {
         if (reopen && (changed || mode != com.opentune.data.settings.BitPerfectOutput.OFF)) reopenOutput(player)
     }
 
-    private fun stretching(): Boolean = isStretched(
-        AppSettings.sound.value, AppSettings.playback.value.skipSilence, com.opentune.data.together.Together.room.value != null,
-    )
+    private fun stretching(): Boolean = isStretched(AppSettings.sound.value, AppSettings.playback.value.skipSilence)
 
     /**
      * The player's output set up afresh at the same place, for a change in
@@ -3825,6 +3872,8 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * What to do when the current track fails:
+     *  - the sound output failing, as a call taking it does, isn't the track's
+     *    fault: it's kept where it is (see [keepThroughOutputFailure]);
      *  - an upgraded stream goes back to the stream the track started on, at
      *    the same place, rather than costing the track;
      *  - anything that may pass is retried once;
@@ -3959,6 +4008,7 @@ class PlaybackService : MediaLibraryService() {
     private fun recover(error: PlaybackException) {
         val player = mediaSession?.player as? ExoPlayer ?: return
         val item = player.currentMediaItem ?: return
+        if (keepThroughOutputFailure(player, error)) return
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri?.let(::selectedUri)
         if (uri?.scheme == "file" && error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND &&
@@ -4127,6 +4177,7 @@ class PlaybackService : MediaLibraryService() {
                 failedInRow = 0
                 retriedMediaId = null
                 networkTries = "" to 0
+                outputTries = "" to 0
             }
         }
     }

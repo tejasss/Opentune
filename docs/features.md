@@ -92,8 +92,9 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   usually skip wait longer, favourites you haven't played in weeks come
   sooner, shuffling again doesn't open on the same songs, and where the app
   has read how songs sound, tempo, key and energy change gently. The
-  ordering happens on your device. Smart shuffle's added songs are drawn
-  afresh each time, with ones it added lately left until last.
+  ordering happens on your device. Smart shuffle's added songs come after
+  anywhere from one to seven of the list's own, about one in four overall,
+  and are drawn afresh each time, with ones it added lately left until last.
 - **Pick who recommends.** Autoplay and Home's "Because you played" can
   follow YouTube Music's radio, Spotify's recommendations or JioSaavn's
   (Settings → Playback → Recommendations). Spotify's picks come from the
@@ -155,11 +156,17 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   added by stream address, or suggested to Radio Browser. The song on air shows in the player and notification when
   the station sends it. Favourite stations are in Android Auto too.
 - **Listen together.** Start a room and share its code; friends who join
-  hear what you play, in step, each phone streaming the music itself. Everyone
+  hear what you play, in step. Only the actions travel (which song, play, pause,
+  seek, the queue); each phone streams the music itself, at its own quality, and
+  plays it untouched. Everyone
   can add songs from the room with Add songs (search, recommendations, Discover,
   played lately and likes), and the queue shows who added each one. Guests can chat,
-  and the host can let everyone play, pause, seek and skip. Pausing without control pauses just for you;
-  "Catch up" puts you back in step. When the host leaves, or loses its
+  and the host can let everyone, or one person, play, pause, seek and skip, choose whether
+  guests add songs, start or take out any queued song, and make someone else the host. Pausing without control pauses just for you;
+  "Catch up" puts you back in step. The room has a **voice
+  call**: anyone can join it, everyone sees who's in it and who's muted, the music dims
+  while anyone speaks, it carries on with the screen off, and the host can mute a
+  person or turn the call off. When the host leaves, or loses its
   connection, whoever has been in the room longest hosts from there and the
   music plays on; the room ends when its last listener leaves, or when the
   host ends it for everyone. **Channels** are rooms with a name: type the same

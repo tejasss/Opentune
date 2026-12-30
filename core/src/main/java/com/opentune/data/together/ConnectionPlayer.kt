@@ -14,7 +14,6 @@ internal class ConnectionPlayer(private val c: PlayerConnection) : RoomPlayer {
     override val isBuffering get() = c.isBuffering
     override val seeks get() = c.seeks
     override fun currentPositionMs() = c.currentPositionMs()
-    override fun setRate(rate: Float) = c.setSyncRate(rate)
     override fun play() = c.play()
     override fun pause() = c.pause()
     override fun seekTo(positionMs: Long) = c.seekTo(positionMs)
@@ -25,6 +24,7 @@ internal class ConnectionPlayer(private val c: PlayerConnection) : RoomPlayer {
         c.playAll(songs, startIndex, shuffle, source, startPositionMs, fromList = false, keepQueued = false)
     override fun replaceUpcoming(songs: List<Song>) = c.replaceUpcoming(songs)
     override fun addToQueue(song: Song) = c.addToQueue(song)
+    override fun removeAt(index: Int) = c.removeQueueItem(index)
     override fun playNow(song: Song) {
         c.playNext(song)
         c.skipNext()

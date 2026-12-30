@@ -83,6 +83,8 @@ class OpenTuneApp : Application(), SingletonImageLoader.Factory {
         com.opentune.widget.RecognizeWidget.refresh(this)
         // Lyrics on widgets and floating over other apps; each does nothing until turned on.
         com.opentune.lyrics.FloatingLyrics.install(this)
+        // Keeps the microphone in a listening room's call when the app isn't in front.
+        com.opentune.ui.together.RoomCallService.install(this)
         com.opentune.lyrics.LyricsOutside.install(this, com.opentune.widget.WidgetLyrics, com.opentune.lyrics.FloatingLyrics)
         // Spotify's personal song radio, when Spotify is connected; the cookie stays with the WebView.
         com.opentune.data.spotify.SpotifyWebPlayer.account = {

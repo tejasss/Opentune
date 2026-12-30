@@ -60,12 +60,9 @@ internal class FakePlayer : RoomPlayer {
     private var baseAt = 0L
     var skips = 0
     var seekCount = 0
-    var rate = 1f
-        private set
 
-    override fun currentPositionMs() = if (_pwr.value) base + ((System.currentTimeMillis() - baseAt) * rate).toLong() else base
+    override fun currentPositionMs() = if (_pwr.value) base + (System.currentTimeMillis() - baseAt) else base
     private fun rebase(pos: Long) { base = pos; baseAt = System.currentTimeMillis() }
-    override fun setRate(rate: Float) { rebase(currentPositionMs()); this.rate = rate }
     private fun refresh() {
         _song.value = _queue.value.getOrNull(_index.value)
         _upNext.value = ((_index.value + 1) until _queue.value.size).toList()
@@ -79,6 +76,11 @@ internal class FakePlayer : RoomPlayer {
     }
     override fun replaceUpcoming(songs: List<Song>) { _queue.value = _queue.value.take(_index.value + 1) + songs; refresh() }
     override fun addToQueue(song: Song) { _queue.value = _queue.value + song; refresh() }
+    override fun removeAt(index: Int) {
+        _queue.value = _queue.value.filterIndexed { i, _ -> i != index }
+        if (index < _index.value) _index.value--
+        refresh()
+    }
     override fun playNow(song: Song) {
         _queue.value = _queue.value.take(_index.value + 1) + song + _queue.value.drop(_index.value + 1)
         seekToItem(_index.value + 1, 0)

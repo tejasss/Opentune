@@ -72,7 +72,7 @@ class HandoverTest {
         val ravi = phone("Ravi", timing = timing)
         waitFor("Ravi in") { ravi.room.phase == Together.Phase.Live && ravi.room.members.size == 2 }
         val meera = phone("Meera", timing = timing)
-        waitFor("everyone in step") { listOf(ravi, meera).all { p -> p.room.members.size == 3 && p.song == asha.song && abs(p.at - asha.at) < 100 } }
+        waitFor("everyone in step") { listOf(ravi, meera).all { p -> p.room.members.size == 3 && p.song == asha.song && abs(p.at - asha.at) < DRIFT_MS } }
         // Checked in, so the host knows they can take over.
         waitFor("a line") { heirs(meera.room.members, asha.id).map { it.name } == listOf("Ravi", "Meera") }
         return Triple(asha, ravi, meera)
@@ -109,6 +109,32 @@ class HandoverTest {
         // Ravi answers like any host.
         onThread { meera.session.intercept(Together.Control.Next) }
         waitFor("Ravi skipped for Meera") { ravi.song == extra.videoId }
+    }
+
+    @Test fun aHostCanGiveTheRoomAwayAndStay() = runBlocking {
+        val (asha, ravi, meera) = three()
+        onThread {
+            asha.session.setAdds(false)
+            asha.session.setControl(meera.id!!, true)
+        }
+        waitFor("Meera in control") { meera.room.canControl && !ravi.room.canControl && !ravi.room.adds }
+        val seeks = onThread { asha.session.makeHost(ravi.id!!); ravi.player.seekCount }
+        waitFor("Ravi hosting, the others with him", 3_000) {
+            ravi.hosts && !asha.hosts && !meera.hosts && listOf(asha, meera).all { it.room.hostName == "Ravi" && it.room.phase == Together.Phase.Live }
+        }
+        waitFor("all three in the room") { listOf(asha, ravi, meera).all { it.room.members.size == 3 } }
+        assertTrue(ravi.notices.any { it == "Asha made you the host" })
+        assertTrue("nobody had to knock", ravi.room.requests.isEmpty())
+        assertEquals("the music went straight on", seeks, onThread { ravi.player.seekCount })
+        assertTrue("what was allowed still is", meera.room.canControl && !asha.room.canControl && !asha.room.adds)
+        onThread { ravi.player.skipNext() }
+        waitFor("everyone follows Ravi") { asha.song == songs[1].videoId && meera.song == songs[1].videoId }
+        // Long enough for a silent host to be replaced: nothing changes hands again.
+        delay(3_000)
+        assertEquals(listOf(false, true, false), listOf(asha, ravi, meera).map { it.hosts })
+        // And back again.
+        onThread { ravi.session.makeHost(asha.id!!) }
+        waitFor("Asha hosts again") { asha.hosts && !ravi.hosts && meera.room.hostName == "Asha" && ravi.room.members.size == 3 }
     }
 
     @Test fun aVanishedHostIsReplacedAndComesBackAsAGuest() = runBlocking {
@@ -207,7 +233,7 @@ class HandoverTest {
         assertTrue(ravi.room.askToJoin)
         assertEquals(Together.Phase.Waiting, meera.room.phase)
         onThread { ravi.session.approve(ravi.room.requests.single().id) }
-        waitFor("Meera in step with Ravi") { meera.song == ravi.song && abs(meera.at - ravi.at) < 100 }
+        waitFor("Meera in step with Ravi") { meera.song == ravi.song && abs(meera.at - ravi.at) < DRIFT_MS }
         onThread { ravi.session.remove(meera.id!!) }
         waitFor("Meera out") { meera.room.phase == Together.Phase.Ended }
         assertEquals(1, ravi.room.members.size)

@@ -77,7 +77,7 @@ class ChannelTest {
         waitFor("Asha opened it") { asha.hosts && asha.live }
         // Knowing only the code, Ravi learns the name from Asha.
         val ravi = phone("Ravi", 2, channel = "")
-        waitFor("Ravi hears Asha's song") { ravi.live && ravi.song == asha.song && abs(ravi.player.currentPositionMs() - asha.player.currentPositionMs()) < 100 }
+        waitFor("Ravi hears Asha's song") { ravi.live && ravi.song == asha.song && abs(ravi.player.currentPositionMs() - asha.player.currentPositionMs()) < DRIFT_MS }
         assertFalse(ravi.hosts)
         assertEquals("Night drive", ravi.room.channel)
 
