@@ -348,7 +348,11 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
 - **Set as ringtone.** A downloaded song or a file on the phone can be the
   ringtone, notification sound or alarm. A downloaded song is copied to
   Ringtones/NepTune first, since the system can't read app storage.
-- **Export and import** of settings, history, likes and playlists as JSON.
+- **Backup and restore** (Settings → Backup and restore). Settings, history,
+  likes, playlists, followed artists, podcasts, radio stations and your place
+  in long episodes and audiobooks go into one JSON file, saved wherever you
+  choose. Restoring checks the whole file first and asks before it replaces
+  anything. Sign-ins and downloaded songs aren't in it.
 - **Updates in the app.** NepTune checks this repository's GitHub releases
   every few hours: whenever the app comes to the front, hourly while it's
   open, and twice a day in the background, with a notification when a new

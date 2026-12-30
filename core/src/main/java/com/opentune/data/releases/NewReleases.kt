@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /**
  * Alerts for new albums and singles from artists you follow (the bell on
@@ -201,6 +202,18 @@ object NewReleases {
             } catch (e: SecurityException) {
                 Log.w(TAG, "Not allowed to notify", e)
             }
+        }
+    }
+
+    fun exportJson(): JsonElement = json.encodeToJsonElement(ListSerializer(Followed.serializer()), _followed.value)
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = json.decodeFromJsonElement(ListSerializer(Followed.serializer()), element)
+        return {
+            _followed.value = read
+            save()
+            appContext?.let(::schedule)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.opentune.ui.settings
 
+import com.opentune.data.AppBackup
 import com.opentune.ui.theme.AppShapes
 
 import android.content.Context
@@ -129,9 +130,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.opentune.ui.theme.AppIcons
@@ -624,36 +622,45 @@ private fun settingsSections(
         playlistCacheBytes = if (lib.cachePlaylists) withContext(Dispatchers.IO) { com.opentune.data.library.LibraryCache.playlistBytes() } else 0L
     }
 
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val backUp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
             message = runCatching {
                 withContext(Dispatchers.IO) {
-                    val doc = buildJsonObject {
-                        put("app", "NepTune")
-                        put("version", 1)
-                        put("settings", AppSettings.exportJson())
-                        put("history", History.exportJson())
-                        put("library", LibraryStore.exportJson())
-                    }
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(doc.toString().toByteArray()) }
+                    val text = AppBackup.make()
+                    // "wt": saved over a longer file, the end of the old one would be left after the new.
+                    (context.contentResolver.openOutputStream(uri, "wt") ?: error("the file couldn't be opened")).use { it.write(text.toByteArray()) }
                 }
-                "Exported settings, history, likes and playlists."
-            }.getOrElse { com.opentune.i18n.Tr.f("Export failed: {0}", it.message) }
+                "Backup saved."
+            }.getOrElse { com.opentune.i18n.Tr.f("The backup couldn't be saved: {0}", it.message) }
         }
     }
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    var foundBackup by remember { mutableStateOf<AppBackup.Found?>(null) }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            message = runCatching {
-                val doc = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { AppSettings.json.parseToJsonElement(it.readBytes().decodeToString()) }
-                } as? JsonObject ?: error("not a NepTune export")
-                doc["settings"]?.let(AppSettings::importJson)
-                doc["history"]?.let(History::importJson)
-                doc["library"]?.let(LibraryStore::importJson)
-                "Imported settings, history, likes and playlists."
-            }.getOrElse { com.opentune.i18n.Tr.f("Import failed: {0}", it.message) }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AppBackup.read((context.contentResolver.openInputStream(uri) ?: error("the file couldn't be opened")).use { it.readBytes().decodeToString() })
+                }
+            }.onSuccess { foundBackup = it }.onFailure {
+                message = when ((it as? AppBackup.NotRestorable)?.problem) {
+                    AppBackup.Problem.UNREADABLE -> "This isn't a NepTune backup, or the file is damaged. Nothing was changed."
+                    AppBackup.Problem.TOO_NEW -> "This backup is from a newer version of NepTune. Update the app, then restore it. Nothing was changed."
+                    null -> com.opentune.i18n.Tr.f("The backup couldn't be opened: {0}", it.message)
+                }
+            }
+        }
+    }
+    foundBackup?.let { found ->
+        RestoreBackupDialog(found, onDismiss = { foundBackup = null }) {
+            foundBackup = null
+            scope.launch {
+                message = runCatching {
+                    withContext(Dispatchers.Default) { found.restore() }
+                    "Backup restored."
+                }.getOrElse { com.opentune.i18n.Tr.f("The backup couldn't be restored: {0}", it.message) }
+            }
         }
     }
 
@@ -2210,14 +2217,20 @@ private fun settingsSections(
                 Entry("Wrapped", "wrapped story year review stats recap top artists") {
                     NavRow("Wrapped", onOpenWrapped, summary = "Your listening as an animated story", icon = ImageVector.vectorResource(AppIcons.AutoAwesome))
                 },
-                Entry("Export data", "backup json") {
-                    NavRow("Export data", { exporter.launchSafely(context, "opentune-backup.json") }, summary = "Settings, history, likes and playlists, as one JSON file", icon = ImageVector.vectorResource(AppIcons.Upload))
-                },
-                Entry("Import data", "restore json") {
-                    NavRow("Import data", { importer.launchSafely(context, arrayOf("application/json")) }, summary = "Replaces the settings, history, likes and playlists on this device", icon = ImageVector.vectorResource(AppIcons.Download))
-                },
                 Entry("Clear listening history", "delete history") {
                     NavRow("Clear listening history", { History.clear(); com.opentune.data.history.ListenedCollections.clear(); message = "Listening history cleared." }, summary = "Removes Recents and Replay data", icon = ImageVector.vectorResource(AppIcons.DeleteSweep))
+                },
+            ),
+        ),
+        Section(
+            "Backup",
+            listOf(
+                Entry("Back up now", "backup export data json save file transfer new phone") {
+                    NavRow("Back up now", { backUp.launchSafely(context, AppBackup.fileName()) }, summary = "Settings, history, likes, playlists, followed artists, podcasts and radio stations, in one file", icon = ImageVector.vectorResource(AppIcons.Upload))
+                },
+                Entry("Restore a backup", "restore import data json file new phone") {
+                    // Some file apps don't know a .json for what it is, and would grey it out.
+                    NavRow("Restore a backup", { openBackup.launchSafely(context, arrayOf("application/json", "text/*", "application/octet-stream")) }, summary = "Replaces what's on this phone with what's in the file", icon = ImageVector.vectorResource(AppIcons.Restore))
                 },
             ),
         ),

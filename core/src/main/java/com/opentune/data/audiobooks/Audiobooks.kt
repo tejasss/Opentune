@@ -5,6 +5,8 @@ import com.opentune.data.Http
 import com.opentune.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONArray
@@ -44,12 +46,35 @@ object Audiobooks {
     fun init(context: android.content.Context) {
         val p = context.getSharedPreferences("audiobooks", android.content.Context.MODE_PRIVATE)
         prefs = p
-        _progress.value = runCatching {
-            val arr = JSONArray(p.getString("progress", "[]"))
-            (0 until arr.length()).map { arr.getJSONObject(it) }.associate { o ->
-                o.getString("book") to Progress(o.getString("book"), o.getString("chapter"), o.getLong("pos"), o.getLong("at"), o.optString("title"), o.optString("author"))
-            }
-        }.getOrDefault(emptyMap())
+        _progress.value = runCatching { decode(p.getString("progress", null) ?: "[]") }.getOrDefault(emptyMap())
+    }
+
+    private fun decode(text: String): Map<String, Progress> {
+        val arr = JSONArray(text)
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.associate { o ->
+            o.getString("book") to Progress(o.getString("book"), o.getString("chapter"), o.getLong("pos"), o.getLong("at"), o.optString("title"), o.optString("author"))
+        }
+    }
+
+    private fun encode(): String {
+        val arr = JSONArray()
+        _progress.value.values.forEach { p ->
+            arr.put(JSONObject().put("book", p.bookId).put("chapter", p.chapterId).put("pos", p.positionMs).put("at", p.updatedAt).put("title", p.title).put("author", p.author))
+        }
+        return arr.toString()
+    }
+
+    private fun write() { prefs?.edit()?.putString("progress", encode())?.apply() }
+
+    fun exportJson(): JsonElement = Json.parseToJsonElement(encode())
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = decode(element.toString())
+        return {
+            _progress.value = read
+            write()
+        }
     }
 
     /** Remembers where [chapterId] is up to, from the player as it plays. */
@@ -58,11 +83,7 @@ object Audiobooks {
         val known = _progress.value[book]
         _progress.value = (_progress.value + (book to Progress(book, chapterId, positionMs, System.currentTimeMillis(), known?.title ?: title, known?.author ?: author)))
             .values.sortedByDescending { it.updatedAt }.take(MAX_BOOKS).associateBy { it.bookId }
-        val arr = JSONArray()
-        _progress.value.values.forEach { p ->
-            arr.put(JSONObject().put("book", p.bookId).put("chapter", p.chapterId).put("pos", p.positionMs).put("at", p.updatedAt).put("title", p.title).put("author", p.author))
-        }
-        prefs?.edit()?.putString("progress", arr.toString())?.apply()
+        write()
     }
 
     /** Where to pick [chapterId] up, when it's the chapter its book was left in. */

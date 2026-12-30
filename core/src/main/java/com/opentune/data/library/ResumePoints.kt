@@ -13,6 +13,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 
 /**
  * Where you stopped in anything much longer than a song: a mix, a talk, a
@@ -46,6 +49,17 @@ object ResumePoints {
         val f = File(context.applicationContext.filesDir, "resume-points.json")
         file = f
         runCatching { json.decodeFromString<Map<String, Point>>(f.readText()) }.getOrNull()?.let { _points.value = it }
+    }
+
+    fun exportJson(): JsonElement = json.encodeToJsonElement(_points.value)
+
+    /** Reads a backup's part of this without changing anything yet; what comes back puts it in place (see [com.opentune.data.AppBackup]). */
+    fun readBackup(element: JsonElement): () -> Unit {
+        val read = json.decodeFromJsonElement<Map<String, Point>>(element)
+        return {
+            _points.value = read
+            write()
+        }
     }
 
     /** Where to pick [videoId] up again, or null to start from the top. */
