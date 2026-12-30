@@ -167,16 +167,23 @@ class TogetherScreenshotTest {
     /** What the host can do: with a song in the queue, and with a person, by tapping them. */
     @Test @Config(sdk = [35], qualifiers = "w411dp-h1400dp-xxhdpi", application = android.app.Application::class)
     fun theHostRunsTheRoom() {
-        val members = listOf(Member("a", "Asha", host = true), Member("b", "Ravi", heir = Member.CAN_HOST, control = true), Member("c", "Meera", heir = Member.HOST_LAST))
+        val members = listOf(Member("a", "Asha", host = true), Member("b", "Ravi", heir = Member.CAN_HOST, control = true, call = Member.IN_CALL),
+            Member("c", "Meera", heir = Member.HOST_LAST, call = Member.CALL_MUTED), Member("d", "Kabir", call = Member.CALL_MUTED, silenced = true))
         shoot("together-room-host") { RoomView(queued.copy(hosting = true, myName = "Asha", myId = "a", members = members), onBack = {}) }
         compose.onNodeWithContentDescription("Play Levitating now").assertIsDisplayed()
         compose.onNodeWithContentDescription("Take Levitating out of the queue").assertIsDisplayed()
         compose.onNodeWithText("Guests can add songs").assertExists()
         compose.onNodeWithText("In control").assertIsDisplayed()
+        compose.onNodeWithContentDescription("In the call").assertIsDisplayed()
+        compose.onNodeWithContentDescription("In the call, muted").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Muted by the host").assertIsDisplayed()
+        compose.onNodeWithText("3 in the call").assertIsDisplayed()
+        compose.onNodeWithText("Voice call").assertExists()
         compose.onNodeWithText("Ravi").performClick()
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         compose.onNodeWithText("Can control playback").assertIsDisplayed()
+        compose.onNodeWithText("Can talk").assertIsDisplayed()
         compose.onNodeWithText("Make host").assertIsDisplayed()
         saveTop("together-room-person")
         // Removing still asks first.
@@ -192,6 +199,13 @@ class TogetherScreenshotTest {
         compose.onNodeWithText("Add songs").assertDoesNotExist()
         compose.onNodeWithText("Only Asha can add songs").assertExists()
         compose.onNodeWithContentDescription("Play Levitating now").assertDoesNotExist()
+    }
+
+    /** With the call turned off, nothing offers to talk. */
+    @Test fun aRoomWithTheCallOffHasNoCallButtons() {
+        shoot("together-room-no-call") { RoomView(queued.copy(calls = false), onBack = {}) }
+        compose.onNodeWithContentDescription("Join the call").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Hold to talk").assertDoesNotExist()
     }
 
     @Test fun addSongsOpensInTheRoom() {

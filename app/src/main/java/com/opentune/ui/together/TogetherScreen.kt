@@ -796,7 +796,7 @@ internal fun RoomView(
                 item { UpNext(r.queue, r.hosting) }
             }
             item { SectionHeader("Listening", subtitle = com.opentune.i18n.Tr.f(if (r.channel != null) "{0} in the channel" else "{0} in the room", r.members.size)) }
-            item { Members(r.members, r.myId, hosting = r.hosting, open = r.open, askToJoin = r.askToJoin, speaking = speaking) }
+            item { Members(r, speaking) }
             item { SectionHeader("Settings") }
             item { RoomSettings(r) }
             // The chat comes last, just above the island where you write.
@@ -958,7 +958,7 @@ private fun RoomIsland(
                     }
                 }
             }
-            if (live) TalkButtons(inCall)
+            if (live && r.calls) TalkButtons(inCall, r.silenced)
         }
         AnimatedVisibility(
             open,
@@ -966,8 +966,8 @@ private fun RoomIsland(
             exit = if (still) ExitTransition.None else shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeOut(tween(120)),
         ) {
             Column {
-                if (live) HearTalk(inCall)
-                Spacer(Modifier.height(if (live) 2.dp else ISLAND_EDGE))
+                if (live && r.calls) HearTalk(inCall)
+                Spacer(Modifier.height(if (live && r.calls) 2.dp else ISLAND_EDGE))
                 MessageBox(message, onMessage, onSend, typing, voiceNotes = live)
             }
         }
@@ -990,10 +990,13 @@ private fun islandText(r: Together.Room, speaking: Set<String>, open: Boolean, m
         else -> com.opentune.i18n.Tr.f("{0} and {1} more are talking", talkers[0], talkers.size - 1)
     }
     val others = r.members.size - 1
+    val callers = if (r.calls) r.members.filter { it.call != Member.NO_CALL && it.id != r.myId }.map { it.name } else emptyList()
     val rest = when {
         message.isNotBlank() && !open -> com.opentune.i18n.Tr.f("Draft: {0}", message)
-        open -> if (r.phase == Together.Phase.Live) "Hold the mic to talk, or call" else "Write to the room"
+        open -> if (r.phase == Together.Phase.Live && r.calls) "Hold the mic to talk, or call" else "Write to the room"
         others <= 0 && r.hosting && r.phase == Together.Phase.Live -> (if (r.channel != null) "Share the channel to bring friends in" else "Share the code to bring friends in")
+        callers.size == 1 -> com.opentune.i18n.Tr.f("{0} is in the call", callers[0])
+        callers.size > 1 -> com.opentune.i18n.Tr.f("{0} in the call", callers.size)
         else -> "Tap to chat"
     }
     return when {
@@ -1004,8 +1007,11 @@ private fun islandText(r: Together.Room, speaking: Set<String>, open: Boolean, m
         recording == true -> "You're talking" to "Let go to stop"
         recording == false -> "Recording a voice note" to "Let go to send it"
         inCall -> (talking ?: "In the call") to when {
+            r.silenced -> com.opentune.i18n.Tr.f("{0} muted you", r.hostName ?: com.opentune.i18n.Tr.t("The host"))
             callMuted -> "You're muted"
             meSpeaking -> "You're on"
+            callers.size == 1 -> com.opentune.i18n.Tr.f("With {0}", callers[0])
+            callers.size > 1 -> com.opentune.i18n.Tr.f("With {0} others", callers.size)
             else -> "Just talk"
         }
         talking != null -> talking to if (talkMuted) "Talk is off for you" else rest
@@ -1045,9 +1051,10 @@ private const val FACES = 3
  * the mic to talk, or, in the call, mute and hang up.
  */
 @Composable
-private fun TalkButtons(inCall: Boolean) {
+private fun TalkButtons(inCall: Boolean, silenced: Boolean) {
     val context = LocalContext.current
-    val callMuted by Together.callMuted.collectAsState()
+    val mutedHere by Together.callMuted.collectAsState()
+    val callMuted = mutedHere || silenced
     val recording by Together.recording.collectAsState()
     val haptics = com.opentune.ui.components.rememberHaptics()
     val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
@@ -1057,7 +1064,8 @@ private fun TalkButtons(inCall: Boolean) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (inCall) {
             FilledTonalIconButton(
-                onClick = { haptics.tick(); Together.setCallMuted(!callMuted) },
+                onClick = { haptics.tick(); Together.setCallMuted(!mutedHere) },
+                enabled = !silenced,
                 modifier = Modifier.size(ISLAND_ROW),
                 colors = if (callMuted) IconButtonDefaults.filledTonalIconButtonColors(containerColor = scheme.errorContainer, contentColor = scheme.onErrorContainer)
                     else IconButtonDefaults.filledTonalIconButtonColors(containerColor = scheme.surfaceContainerHighest),
@@ -1420,6 +1428,12 @@ private fun RoomSettings(r: Together.Room) {
             )
             RowDivider()
             ToggleRow(
+                "Voice call", r.calls, { Together.setCalls(it) },
+                summary = if (r.calls) "Anyone can join the call or hold to talk. Tap a person to mute them" else "Off: nobody can talk. Voice notes still work",
+                icon = ImageVector.vectorResource(AppIcons.Call),
+            )
+            RowDivider()
+            ToggleRow(
                 "Ask before letting people in", r.askToJoin, { Together.setAskToJoin(it) },
                 summary = if (r.askToJoin) "People with the code wait until you let them in" else "Anyone with the code comes straight in",
                 icon = ImageVector.vectorResource(AppIcons.HowToReg),
@@ -1440,7 +1454,14 @@ private fun RoomSettings(r: Together.Room) {
 }
 
 @Composable
-private fun Members(members: List<Member>, myId: String?, hosting: Boolean, open: Boolean, askToJoin: Boolean, speaking: Set<String> = emptySet()) {
+private fun Members(r: Together.Room, speaking: Set<String>) {
+    val members = r.members
+    val myId = r.myId
+    val hosting = r.hosting
+    val open = r.open
+    val askToJoin = r.askToJoin
+    val inCall by Together.inCall.collectAsState()
+    val callMuted by Together.callMuted.collectAsState()
     var managing by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<Member?>(null) }
     val still = AppSettings.ui.collectAsState().value.reduceAnimation
@@ -1464,7 +1485,12 @@ private fun Members(members: List<Member>, myId: String?, hosting: Boolean, open
                         if (hosting && !m.host) Modifier.clickable { managing = m.id } else Modifier,
                     ),
             ) {
-                Avatar(m.name, 56.dp, speaking = m.id in speaking)
+                Box {
+                    Avatar(m.name, 56.dp, speaking = m.id in speaking)
+                    // This phone's own as it is here, not after the trip to the host and back.
+                    val call = if (m.id != myId) m.call else if (!inCall) Member.NO_CALL else if (callMuted) Member.CALL_MUTED else Member.IN_CALL
+                    if (r.calls && call != Member.NO_CALL || m.silenced) CallBadge(muted = call != Member.IN_CALL || m.silenced, silenced = m.silenced, Modifier.align(Alignment.BottomEnd))
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(m.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 when {
@@ -1488,6 +1514,11 @@ private fun Members(members: List<Member>, myId: String?, hosting: Boolean, open
                         "Can control playback", open || m.control, { Together.setControl(m.id, it) },
                         summary = if (open) "Everyone can right now" else "Play, pause, seek and skip for the room",
                         enabled = !open,
+                    )
+                    ToggleRow(
+                        "Can talk", r.calls && !m.silenced, { Together.setSilenced(m.id, !it) },
+                        summary = if (!r.calls) "The call is off for everyone" else if (m.silenced) "Muted: nobody hears them until you turn this on" else "In the call, and holding to talk",
+                        enabled = r.calls,
                     )
                     // Someone paused for themselves would pause the room, and an older app can't host.
                     if (m.heir == Member.CAN_HOST) {
@@ -1515,6 +1546,24 @@ private fun Members(members: List<Member>, myId: String?, hosting: Boolean, open
                 ) },
             confirmButton = { com.opentune.ui.components.SheetButton("Remove", tone = com.opentune.ui.components.SheetTone.Danger, onClick = { Together.remove(m.id); removing = null }) },
             dismissButton = { com.opentune.ui.components.SheetButton("Cancel", onClick = { removing = null }, closes = true) },
+        )
+    }
+}
+
+/** On the avatar of someone in the call: a microphone, crossed out while they're muted, red when it's the host's doing. */
+@Composable
+private fun CallBadge(muted: Boolean, silenced: Boolean, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier.size(24.dp).background(scheme.background, CircleShape).padding(2.dp)
+            .background(if (silenced) scheme.errorContainer else if (muted) scheme.surfaceContainerHighest else SPEAKING, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            ImageVector.vectorResource(if (muted) AppIcons.MicOff else AppIcons.Mic),
+            if (silenced) "Muted by the host" else if (muted) "In the call, muted" else "In the call",
+            Modifier.size(14.dp),
+            tint = if (silenced) scheme.onErrorContainer else if (muted) scheme.onSurfaceVariant else Color(0xFF0B0B10),
         )
     }
 }

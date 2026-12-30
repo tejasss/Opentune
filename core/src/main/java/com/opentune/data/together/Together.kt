@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -77,6 +78,8 @@ object Together {
         val open: Boolean = false,
         /** Guests may add songs to the queue. */
         val adds: Boolean = true,
+        /** The room can be talked in (see [Msg.State.calls]). */
+        val calls: Boolean = true,
         val chat: List<ChatLine> = emptyList(),
         val track: Track? = null,
         /** The next songs in the room's queue, in order, with who added each (see [Track.by]). */
@@ -97,6 +100,8 @@ object Together {
         val channel: String? = null,
     ) {
         val following get() = !hosting && phase == Phase.Live
+        /** The host muted this phone in the call. */
+        val silenced get() = members.any { it.id == myId && it.silenced }
         /** This phone may play, pause and skip for everyone: its own room, everyone may, or the host let it. */
         val canControl get() = hosting || open || members.any { it.id == myId && it.control }
     }
@@ -146,7 +151,7 @@ object Together {
 
     // ---- voice ----
 
-    private val voicePlayer by lazy { appContext?.let { VoicePlayer(it).apply { onPlaying = { id -> _playingClip.value = id } } } }
+    private val voicePlayer by lazy { appContext?.let { VoicePlayer(it, dimmed = { _inCall.value }).apply { onPlaying = { id -> _playingClip.value = id } } } }
     private val _playingClip = MutableStateFlow<String?>(null)
     /** The voice clip being heard now, by its chat id. */
     val playingClip: StateFlow<String?> = _playingClip.asStateFlow()
@@ -174,11 +179,12 @@ object Together {
         val s = session ?: return false
         val context = appContext ?: return false
         if (recorder?.isRecording == true) return false
+        if (live && !mayTalk()) return false
         val id = java.util.UUID.randomUUID().toString().take(12)
         var seq = 0
         val all = mutableListOf<ByteArray>()
         var cfg: ByteArray? = null
-        val r = VoiceRecorder(context, if (live) 30_000 else 60_000) { pieceCfg, frames, ms, last ->
+        val r = VoiceRecorder(context, if (live) 30_000 else 60_000, live = live) { pieceCfg, frames, ms, last ->
             main.launch {
                 if (pieceCfg != null) cfg = pieceCfg
                 // Talk is heard and gone; only a note keeps every frame, to show in the chat.
@@ -213,6 +219,65 @@ object Together {
     /** This phone's own voice is going out right now (talk held, or speech in a call). */
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
+    /** Whether this phone may talk now, saying why not. */
+    private fun mayTalk(): Boolean {
+        val r = _room.value ?: return false
+        val host = r.hostName ?: com.opentune.i18n.Tr.t("The host")
+        when {
+            !r.calls -> notice(com.opentune.i18n.Tr.f("{0} turned the call off", host))
+            r.silenced -> notice(com.opentune.i18n.Tr.f("{0} muted you", host))
+            else -> return true
+        }
+        return false
+    }
+
+    /** Sends the microphone or not, and tells the room which, from the listener's own mute and the host's. */
+    private fun applyMute() {
+        val muted = _callMuted.value || _room.value?.silenced == true
+        if (_inCall.value) recorder?.muted = muted
+        session?.setCall(if (!_inCall.value) Member.NO_CALL else if (muted) Member.CALL_MUTED else Member.IN_CALL)
+    }
+
+    /** Follows what the host allows, and the room's end, for as long as the room lasts. */
+    private suspend fun followRules() {
+        var silenced = false
+        _room.collect { r ->
+            r ?: return@collect
+            if (r.phase == Phase.Ended) { endCall(); stopVoice() }
+            if (!r.calls) {
+                if (_inCall.value) { endCall(); notice(com.opentune.i18n.Tr.f("{0} turned the call off", r.hostName ?: com.opentune.i18n.Tr.t("The host"))) }
+                else if (_recording.value == true) stopVoice()
+            }
+            if (r.silenced == silenced) return@collect
+            silenced = r.silenced
+            if (silenced && _recording.value == true) stopVoice()
+            applyMute()
+            if (!r.hosting) notice(com.opentune.i18n.Tr.f(if (silenced) "{0} muted you" else "{0} lets you talk again", r.hostName ?: com.opentune.i18n.Tr.t("The host")))
+        }
+    }
+
+    private var dimming: Job? = null
+
+    /**
+     * The music turned down for the whole of the call, and back up after it: never paused, and
+     * at one level, where ducking under each sentence had it going up and down throughout.
+     */
+    private fun dim(on: Boolean) {
+        dimming?.cancel()
+        dimming = main.launch {
+            val from = com.opentune.playback.dsp.DspAudioProcessor.talkGain
+            val to = if (on) CALL_GAIN else 1f
+            for (i in 1..DIM_STEPS) {
+                com.opentune.playback.dsp.DspAudioProcessor.talkGain = from + (to - from) * i / DIM_STEPS
+                delay(20)
+            }
+        }
+    }
+
+    /** The music's level in a call: about 10 dB down, still there but well under a voice. */
+    private const val CALL_GAIN = 0.3f
+    private const val DIM_STEPS = 25
+
     /**
      * Joins the call. Each stretch of speech goes out as live talk, so
      * everyone with Hear talk on hears it as it's said; silence sends
@@ -222,11 +287,15 @@ object Together {
         val s = session ?: return false
         val context = appContext ?: return false
         if (recorder?.isRecording == true) return false
+        // Muted by the host, they can be in it, but not heard.
+        if (_room.value?.calls != true) return mayTalk()
         var id = newClipId()
         var seq = 0
         _callMuted.value = false
         val r = VoiceRecorder(
-            context, maxMs = 6L * 60 * 60 * 1000, gate = true, duck = false,
+            context, maxMs = 6L * 60 * 60 * 1000, gate = true, duck = false, live = true,
+            // The microphone went (another app took it): not left showing a call nobody hears.
+            onEnd = { main.launch { if (_inCall.value && recorder?.isRecording != true) { endCall(); notice("The microphone was taken, so you left the call") } } },
             onSpeaking = { on -> main.launch { _speaking.value = on } },
         ) { cfg, frames, ms, last ->
             val clip = id
@@ -237,18 +306,22 @@ object Together {
         if (!r.start()) { notice("Couldn't use the microphone"); return false }
         recorder = r
         _inCall.value = true
+        applyMute()
+        dim(true)
         return true
     }
 
     fun setCallMuted(on: Boolean) {
         _callMuted.value = on
-        recorder?.muted = on
+        applyMute()
     }
 
     fun endCall() {
         if (!_inCall.value) return
         _inCall.value = false
         _speaking.value = false
+        applyMute()
+        dim(false)
         recorder?.stop()
         recorder = null
     }
@@ -307,6 +380,7 @@ object Together {
 
     /** Remembers the channel once in it, so one that never answered isn't kept. */
     private var visit: Job? = null
+    private var rules: Job? = null
 
     private fun start(code: RoomCode, name: String, hosting: Boolean, channel: String? = null, locked: Boolean? = null) {
         val clean = name.trim().take(30).ifBlank { "Someone" }
@@ -324,13 +398,14 @@ object Together {
             put("#t", JsonArray(listOf(JsonPrimitive(code.tag))))
             put("since", System.currentTimeMillis() / 1000 - 10)
         }
-        val talk = TalkSink { id, _, cfg, frames, done -> if (!_talkMuted.value) voicePlayer?.talk(id, cfg, frames, done) }
+        val talk = TalkSink { id, from, cfg, frames, done -> if (!_talkMuted.value) voicePlayer?.talk(id, from, cfg, frames, done) }
         session = RoomSession(code, clean, hosting, p, RelayPool(RELAYS, filter), _room, ::notice, main, ask, talk,
             onQueue = { q -> _room.update { r -> if (r?.code == code) r.copy(queue = q) else r } },
             channel = channel, onChannel = { n ->
                 _room.update { r -> if (r?.code == code) r.copy(channel = n) else r }
                 if (_room.value?.phase == Phase.Live) Channels.visited(code, n)
             }).also { it.start() }
+        rules = main.launch { followRules() }
     }
 
     /** Leaves the room. A room this phone hosts goes on with someone else hosting, if there's anyone. */
@@ -342,6 +417,8 @@ object Together {
     private fun stop(end: Boolean) {
         visit?.cancel()
         visit = null
+        rules?.cancel()
+        rules = null
         endCall()
         stopVoice()
         voicePlayer?.stop()
@@ -354,6 +431,8 @@ object Together {
 
     // For the host (see [RoomSession]).
     fun setAdds(on: Boolean) = session?.setAdds(on)
+    fun setCalls(on: Boolean) = session?.setCalls(on)
+    fun setSilenced(id: String, on: Boolean) = session?.setSilenced(id, on)
     fun setControl(id: String, on: Boolean) = session?.setControl(id, on)
     fun makeHost(id: String) = session?.makeHost(id)
     fun removeFromQueue(track: String) = session?.removeFromQueue(track)

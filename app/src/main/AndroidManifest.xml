@@ -439,6 +439,11 @@
             android:name=".widget.RecognizeOverlayService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- The microphone through a listening room's call, with the screen off too. -->
+        <service
+            android:name=".ui.together.RoomCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <!-- The icon's "Recognize" shortcut: shows nothing, puts the card up (or opens the app) and goes. -->
         <activity
             android:name=".widget.RecognizeShortcutActivity"

@@ -163,7 +163,10 @@ Everything NepTune does, in detail. The short version is in the [README](../READ
   played lately and likes), and the queue shows who added each one. Guests can chat,
   and the host can let everyone, or one person, play, pause, seek and skip, choose whether
   guests add songs, start or take out any queued song, and make someone else the host. Pausing without control pauses just for you;
-  "Catch up" puts you back in step. When the host leaves, or loses its
+  "Catch up" puts you back in step. The room has a **voice
+  call**: anyone can join it, everyone sees who's in it and who's muted, the music dims
+  for as long as you're in it, it carries on with the screen off, and the host can mute a
+  person or turn the call off. When the host leaves, or loses its
   connection, whoever has been in the room longest hosts from there and the
   music plays on; the room ends when its last listener leaves, or when the
   host ends it for everyone. **Channels** are rooms with a name: type the same

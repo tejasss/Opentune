@@ -513,4 +513,82 @@ class RoomSessionTest {
         // The guest sees its own note in its chat too.
         assertTrue(guestState.value!!.chat.any { it.mine && it.voice?.id?.endsWith("/note1") == true })
     }
+
+    private class Talkers(val host: RoomSession, val guest: RoomSession, val hostState: MutableStateFlow<Together.Room?>, val guestState: MutableStateFlow<Together.Room?>,
+                          val heard: MutableList<Int>)
+
+    /** A room whose host hears its guest: [Talkers.heard] is how many frames came in each piece. */
+    private suspend fun talkers(): Talkers {
+        val hub = Hub()
+        val code = RoomCode.generate()
+        val heard = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val hostState = MutableStateFlow<Together.Room?>(Together.Room(code, true, "Asha"))
+        val guestState = MutableStateFlow<Together.Room?>(Together.Room(code, false, "Ravi"))
+        val t = onThread {
+            val player = FakePlayer().also { it.playAll(listOf(a), 0, false, null, 0) }
+            Talkers(
+                RoomSession(code, "Asha", true, player, hub.transport(), hostState, {}, scope, askToJoin = false, talkSink = { _, _, _, frames, _ -> heard += frames.size }).also { it.start() },
+                RoomSession(code, "Ravi", false, FakePlayer(), hub.transport(), guestState, {}, scope).also { it.start() },
+                hostState, guestState, heard,
+            )
+        }
+        waitFor("in") { guestState.value!!.phase == Together.Phase.Live && guestState.value!!.members.size == 2 && hostState.value!!.members.size == 2 }
+        return t
+    }
+
+    private fun RoomSession.talk(id: String, seq: Int, frames: Int, last: Boolean = false) =
+        sendVoice(id, seq, if (seq == 0) byteArrayOf(0x14, 0x08) else null, List(frames) { ByteArray(20) { 1 } }, 0, last, live = true, allFrames = emptyList(), allCfg = null)
+
+    @Test fun aLostPieceOfTalkDoesntSilenceTheRest() = runBlocking {
+        val t = talkers()
+        // Piece 1 never comes.
+        onThread { t.guest.talk("s1", 0, 5); t.guest.talk("s1", 2, 3); t.guest.talk("s1", 3, 2, last = true) }
+        waitFor("the rest of it", 3_000) { t.heard.toList() == listOf(5, 3, 2) }
+        waitFor("over") { t.hostState.value!!.talking.isEmpty() }
+        // The very first piece lost, with the codec's setup in it: known from what was said before.
+        onThread { t.guest.talk("s2", 1, 4, last = true) }
+        waitFor("still heard", 3_000) { t.heard.toList() == listOf(5, 3, 2, 4) }
+        // One only a little late is waited for, and heard in its place.
+        onThread { t.guest.talk("s3", 0, 1); t.guest.talk("s3", 2, 3, last = true) }
+        delay(100)
+        onThread { t.guest.talk("s3", 1, 2) }
+        waitFor("in order", 3_000) { t.heard.toList().takeLast(3) == listOf(1, 2, 3) }
+    }
+
+    @Test fun theRoomSeesWhosInTheCallAndTheHostRunsIt() = runBlocking {
+        val t = talkers()
+        fun seen(state: MutableStateFlow<Together.Room?>, name: String) = state.value!!.members.first { it.name == name }.call
+        onThread { t.guest.setCall(Member.IN_CALL) }
+        waitFor("Ravi in the call") { seen(t.hostState, "Ravi") == Member.IN_CALL && seen(t.guestState, "Ravi") == Member.IN_CALL }
+        onThread { t.host.setCall(Member.CALL_MUTED) }
+        waitFor("Asha in it, muted") { seen(t.guestState, "Asha") == Member.CALL_MUTED }
+
+        // Muted by the host: the guest's app knows, and what it says anyway isn't sent.
+        val ravi = t.guestState.value!!.myId!!
+        onThread { t.host.setSilenced(ravi, true) }
+        waitFor("told") { t.guestState.value!!.silenced }
+        onThread { t.guest.talk("m1", 0, 5, last = true) }
+        delay(500)
+        assertTrue(t.heard.isEmpty())
+        onThread { t.host.setSilenced(ravi, false) }
+        waitFor("told again") { !t.guestState.value!!.silenced }
+        onThread { t.guest.talk("m2", 0, 5, last = true) }
+        waitFor("heard again") { t.heard.toList() == listOf(5) }
+
+        // The call off, for everyone.
+        onThread { t.host.setCalls(false) }
+        waitFor("off") { !t.guestState.value!!.calls }
+        onThread { t.guest.talk("m3", 0, 5, last = true) }
+        delay(500)
+        assertEquals(listOf(5), t.heard.toList())
+    }
+
+    @Test fun anAppThatDoesntKnowItsMutedIsntHeardEither() = runBlocking {
+        val t = talkers()
+        val ravi = t.guestState.value!!.myId!!
+        // Said just as the host mutes them, before word of it reaches them.
+        onThread { t.host.setSilenced(ravi, true); t.guest.talk("x", 0, 5, last = true) }
+        delay(700)
+        assertTrue(t.heard.isEmpty())
+    }
 }

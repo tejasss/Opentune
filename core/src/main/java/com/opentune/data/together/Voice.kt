@@ -12,17 +12,28 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.SystemClock
 import com.opentune.data.DebugLog as Log
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 private const val RATE = 16_000
-private const val BITRATE = 24_000
+private const val BITRATE = 32_000
 private const val MIME = MediaFormat.MIMETYPE_AUDIO_AAC
 /** Samples in one AAC-LC frame. */
 private const val FRAME_SAMPLES = 1024
+/** Frames of talk sent at a time, about a third of a second: a second at a time, talk was heard that much later. */
+private const val LIVE_PIECE = 5
+/** How long talk's first piece waits for a second before it's played, so one a little late isn't a gap. */
+private const val LIVE_WAIT_MS = 250L
 private const val TAG = "Voice"
 
 /** ms of audio in [frames] AAC frames. */
@@ -76,7 +87,8 @@ internal class SpeechGate(private val hangFrames: Int = 10) {
 }
 
 /**
- * Records the microphone as AAC, handing it on about once a second while it
+ * Records the microphone as AAC, handing it on about once a second ([live],
+ * three times a second) while it
  * records ([onPiece]), and stopping by itself at [maxMs]. The music ducks
  * while it records, unless [duck] is off.
  *
@@ -89,6 +101,9 @@ class VoiceRecorder(
     private val maxMs: Long,
     private val gate: Boolean = false,
     private val duck: Boolean = true,
+    private val live: Boolean = false,
+    /** Told when the recording is over, however it ended. */
+    private val onEnd: () -> Unit = {},
     private val onSpeaking: (Boolean) -> Unit = {},
     private val onPiece: (cfg: ByteArray?, frames: List<ByteArray>, msSoFar: Long, last: Boolean) -> Unit,
 ) {
@@ -122,6 +137,7 @@ class VoiceRecorder(
         }.getOrNull() ?: run { record.release(); return false }
         running = true
         if (duck) focus.take()
+        val cleaners = cleanUp(record.audioSessionId)
         record.startRecording()
         worker = thread(name = "voice-record") {
             try {
@@ -131,14 +147,27 @@ class VoiceRecorder(
             } finally {
                 runCatching { record.stop() }
                 record.release()
+                cleaners.forEach { e -> runCatching { e.release() } }
                 runCatching { codec.stop() }
                 codec.release()
                 if (duck) focus.drop()
                 running = false
+                onEnd()
             }
         }
         return true
     }
+
+    /**
+     * The phone's own echo canceller, noise suppressor and level control, where it has them: the
+     * voice source is meant to bring them, but not every phone's does, and without the first
+     * the others hear the music and themselves back.
+     */
+    private fun cleanUp(session: Int): List<AudioEffect> = listOfNotNull(
+        runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(session) else null }.getOrNull(),
+        runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(session) else null }.getOrNull(),
+        runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(session) else null }.getOrNull(),
+    ).onEach { runCatching { it.enabled = true } }
 
     /** Ends the recording; the last piece goes out from the recording thread. */
     fun stop() {
@@ -155,7 +184,7 @@ class VoiceRecorder(
         var samplesIn = 0L
         var eosQueued = false
         var done = false
-        val framesPerPiece = RATE / FRAME_SAMPLES // about a second
+        val framesPerPiece = if (live) LIVE_PIECE else RATE / FRAME_SAMPLES // about a second
         // For a call: which frames are speech, in the order they went in.
         val speech = SpeechGate()
         val voiced = ArrayDeque<Boolean>()
@@ -250,16 +279,19 @@ class VoiceRecorder(
  * Plays AAC voice clips: live talk as its pieces arrive ([talk]), each clip
  * on its own track so several people talking at once are heard together,
  * and saved notes from the chat ([play]), one after another. The music
- * ducks under them.
+ * ducks under them, unless it's [dimmed] already, for a call.
  */
-class VoicePlayer(context: Context) {
+class VoicePlayer(context: Context, private val dimmed: () -> Boolean = { false }) {
     private class Job(
         val id: String,
         val cfg: ByteArray,
         val pieces: LinkedBlockingQueue<List<ByteArray>> = LinkedBlockingQueue(),
         @Volatile var ended: Boolean = false,
         @Volatile var stopped: Boolean = false,
-    )
+    ) {
+        /** Opens when it has been heard. */
+        val heard = CountDownLatch(1)
+    }
 
     private val focus = Focus(context)
     private val jobs = LinkedBlockingQueue<Job>()
@@ -286,13 +318,23 @@ class VoicePlayer(context: Context) {
         }
     }
 
-    /** More of live clip [id]; the first call starts it playing, alongside any other talk. */
-    fun talk(id: String, cfg: ByteArray, frames: List<ByteArray>, done: Boolean) {
+    /** What each person said last, so their next words follow it rather than talk over it. */
+    private val lastFrom = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /** More of live clip [id], said by [from]; the first call starts it playing, alongside anyone else's talk. */
+    fun talk(id: String, from: String, cfg: ByteArray, frames: List<ByteArray>, done: Boolean) {
         val job = byId.getOrPut(id) {
             Job(id, cfg).also { j ->
+                val before = lastFrom.put(from, j)
                 thread(name = "voice-talk", isDaemon = true) {
-                    runCatching { decode(j) }.onFailure { Log.w(TAG, "Talk playback failed", it) }
+                    before?.heard?.await(2, TimeUnit.SECONDS)
+                    // Whether there's a second piece yet, or won't be.
+                    val until = SystemClock.elapsedRealtime() + LIVE_WAIT_MS
+                    while (j.pieces.size < 2 && !j.ended && !j.stopped && SystemClock.elapsedRealtime() < until) Thread.sleep(20)
+                    runCatching { decode(j, live = true) }.onFailure { Log.w(TAG, "Talk playback failed", it) }
                     byId.remove(j.id)
+                    lastFrom.remove(from, j)
+                    j.heard.countDown()
                 }
             }
         }
@@ -314,17 +356,21 @@ class VoicePlayer(context: Context) {
         current?.stopped = true
     }
 
-    private fun decode(job: Job) {
-        focus.take()
+    private fun decode(job: Job, live: Boolean = false) {
+        val duck = !(live && dimmed())
+        if (duck) focus.take()
         val format = MediaFormat.createAudioFormat(MIME, RATE, 1).apply { setByteBuffer("csd-0", ByteBuffer.wrap(job.cfg)) }
         val codec = MediaCodec.createDecoderByType(MIME).apply { configure(format, null, null, 0); start() }
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 4)
+            .setBufferSizeInBytes(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * if (live) 2 else 4)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        // Heard as soon as there's a frame, where it otherwise waited for its whole buffer to fill.
+        if (live && Build.VERSION.SDK_INT >= 31) runCatching { track.startThresholdInFrames = FRAME_SAMPLES }
         track.play()
+        var written = 0L
         val info = MediaCodec.BufferInfo()
         var pts = 0L
         val frames = ArrayDeque<ByteArray>()
@@ -358,16 +404,21 @@ class VoicePlayer(context: Context) {
                     val out = codec.getOutputBuffer(outIndex)!!
                     val pcm = ByteArray(info.size).also { out.position(info.offset); out.get(it) }
                     codec.releaseOutputBuffer(outIndex, false)
-                    if (pcm.isNotEmpty()) track.write(pcm, 0, pcm.size)
+                    if (pcm.isNotEmpty()) written += track.write(pcm, 0, pcm.size).coerceAtLeast(0) / 2
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
                 }
             }
+            // Let go at once, the track took the last words in its buffer with it.
+            val left = (written - (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL)).coerceAtLeast(0) * 1_000 / RATE
+            runCatching { track.stop() }
+            val until = SystemClock.elapsedRealtime() + (left + 40).coerceAtMost(1_500)
+            while (!job.stopped && SystemClock.elapsedRealtime() < until) Thread.sleep(20)
         } finally {
             runCatching { track.stop() }
             track.release()
             runCatching { codec.stop() }
             codec.release()
-            focus.drop()
+            if (duck) focus.drop()
         }
     }
 }

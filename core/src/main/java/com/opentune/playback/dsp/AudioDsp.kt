@@ -328,7 +328,7 @@ class DspAudioProcessor : BaseAudioProcessor() {
             out.flip()
             return
         }
-        val gain = masterGain
+        val gain = volumeGain
         val swap = bass
         swap?.bass = bassGain
         swap?.rest = restGain
@@ -562,6 +562,9 @@ class DspAudioProcessor : BaseAudioProcessor() {
 
         /** A volume the sleep timer turns down as it winds down; 1 the rest of the time. */
         @Volatile var masterGain = 1f
+        /** The music's level under a listening room's call; 1 the rest of the time. */
+        @Volatile var talkGain = 1f
+        val volumeGain get() = masterGain * talkGain
         const val SPATIAL_WIDTH = 1.6f
         private const val DELAY_SLOTS = 64
         private const val KNEE = 0.85f

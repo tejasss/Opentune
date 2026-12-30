@@ -75,6 +75,19 @@ class DspAudioProcessorTest {
     }
 
     @Test
+    fun aCallDimsTheMusicAlongWithTheSleepTimer() {
+        try {
+            DspAudioProcessor.masterGain = 0.5f
+            DspAudioProcessor.talkGain = 0.5f
+            val first = run(configured(DspParams()), pcm16Stereo(200) { 0.6f }).getShort().toInt()
+            assertEquals(0.15 * 32767, first.toDouble(), 32767 * 0.02)
+        } finally {
+            DspAudioProcessor.masterGain = 1f
+            DspAudioProcessor.talkGain = 1f
+        }
+    }
+
+    @Test
     fun sleepTimerGainTurnsTheSignalDown() {
         try {
             for (params in listOf(DspParams(), DspParams(EqualizerSettings(enabled = true, preampDb = 0.5f)))) {

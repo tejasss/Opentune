@@ -77,6 +77,8 @@ internal fun interface TalkSink {
 private const val HEARTBEAT_MS = 2_000L
 /** A knock not repeated for this long is someone who gave up waiting. */
 private const val REQUEST_TIMEOUT_MS = 30_000L
+/** A piece of talk missing while later ones are here is waited for this long, then skipped. */
+private const val TALK_GAP_MS = 400L
 /** Talk with no new piece for this long has stopped. */
 private const val TALK_QUIET_MS = 3_000L
 /** How often a guest says it's still here. Anything else it sends counts too. */
@@ -104,7 +106,7 @@ private const val LOCAL_MS = 1_500L
 private const val ADDED_MS = 10_000L
 private class Added(val name: String, val at: Long)
 
-private class Member0(val name: String, var lastSeen: Long, var heir: Int = Member.CANT_HOST, var control: Boolean = false)
+private class Member0(val name: String, var lastSeen: Long, var heir: Int = Member.CANT_HOST, var control: Boolean = false, var call: Int = Member.NO_CALL, var silenced: Boolean = false)
 
 /** How long a room waits at each point of changing hands. */
 internal class HandoverTiming(
@@ -224,6 +226,7 @@ internal class RoomSession(
     private var seq = 0L
     private var open = false
     private var adds = true
+    private var calls = true
     private var lastSent: Msg.State? = null
     private var lastSentLocal = 0L
     /** Who added what to the queue, by song, and when. */
@@ -253,6 +256,8 @@ internal class RoomSession(
     private var bestRtt = Long.MAX_VALUE
     private var settleUntil = 0L
     private var holding = false
+    /** Whether this phone is in the call (see [Member.call]). */
+    private var myCall = Member.NO_CALL
     // How far ahead of the target to seek, to cover the time the seek itself
     // takes; learned from how far off each seek lands.
     private var seekLead = 150L
@@ -401,7 +406,8 @@ internal class RoomSession(
         }
     }
 
-    private fun memberList() = listOf(Member(me, myName, host = true)) + members.map { (id, m) -> Member(id, m.name, heir = m.heir, control = m.control) }
+    private fun memberList() = listOf(Member(me, myName, host = true, call = myCall)) +
+        members.map { (id, m) -> Member(id, m.name, heir = m.heir, control = m.control, call = m.call, silenced = m.silenced) }
     private fun requestList() = requests.map { (id, m) -> Member(id, m.name) }
 
     /** Hands [id] the room key, sealed so only their phone can open it. */
@@ -429,9 +435,9 @@ internal class RoomSession(
 
     /** [id], dropped for silence, turned up again: back in, with the key and the state. */
     private fun rejoin(id: String, name: String, heir: Int, now: Long) {
-        val control = dropped.remove(id)?.control == true
+        val was = dropped.remove(id)
         requests.remove(id)
-        members[id] = Member0(name, now, heir, control)
+        members[id] = Member0(name, now, heir, was?.control == true, silenced = was?.silenced == true)
         admit(id)
         addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} is back", name), system = true))
         update { it.copy(members = memberList(), requests = requestList()) }
@@ -509,6 +515,7 @@ internal class RoomSession(
             members = memberList(),
             open = open,
             adds = adds,
+            calls = calls,
             term = term,
             rank = rank,
             since = since,
@@ -518,7 +525,7 @@ internal class RoomSession(
         lastSent = s
         lastSentLocal = System.currentTimeMillis()
         onQueue(upcoming)
-        update { it.copy(track = track, hostPrivate = s.private, open = open, adds = adds, members = s.members) }
+        update { it.copy(track = track, hostPrivate = s.private, open = open, adds = adds, calls = calls, members = s.members) }
         send(s)
     }
 
@@ -717,7 +724,15 @@ internal class RoomSession(
                     }
                 }
             }
-            is Msg.Here -> members[from]?.let { it.lastSeen = now; it.heir = msg.heir }
+            is Msg.Here -> members[from]?.let {
+                it.lastSeen = now
+                it.heir = msg.heir
+                if (it.call != msg.call) {
+                    it.call = msg.call
+                    update { r -> r.copy(members = memberList()) }
+                    sendState()
+                }
+            }
             // A goodbye is signed by whoever leaves, so it can't be faked for someone else.
             Msg.Bye -> if (requests.remove(from) != null) update { it.copy(requests = requestList()) } else members.remove(from)?.let { m ->
                 addChat(ChatLine("", com.opentune.i18n.Tr.f("{0} left", m.name), system = true))
@@ -788,6 +803,28 @@ internal class RoomSession(
         sendState()
     }
 
+    /** Whether the room can be talked in. Off, everyone in the call leaves it. */
+    fun setCalls(on: Boolean) {
+        if (!hosting || calls == on) return
+        calls = on
+        update { it.copy(calls = on) }
+        addChat(ChatLine("", com.opentune.i18n.Tr.t(if (on) "The call is open" else "The call is turned off"), system = true))
+        sendState()
+    }
+
+    /**
+     * Mutes [id], or lets them talk again. Their app stops sending, and everyone else's stops
+     * playing them, so an app that doesn't know about it is muted all the same.
+     */
+    fun setSilenced(id: String, on: Boolean) {
+        if (!hosting) return
+        val m = members[id] ?: return
+        if (m.silenced == on) return
+        m.silenced = on
+        update { it.copy(members = memberList()) }
+        sendState()
+    }
+
     /** The place in the player's queue of the next song still to come with id [track]. */
     private fun upcomingIndex(track: String): Int? = player.upNext.value.firstOrNull { player.queue.value.getOrNull(it)?.videoId == track }
 
@@ -831,6 +868,16 @@ internal class RoomSession(
         followHost(id, m.name, Claim(term + 1, 0, 0, id))
         startGuest()
         tell(com.opentune.i18n.Tr.f("{0} is hosting now", m.name))
+    }
+
+    /** Tells the room whether this phone is in the call, and muted (see [Member.call]). */
+    fun setCall(call: Int) {
+        if (myCall == call) return
+        myCall = call
+        if (hosting) {
+            update { it.copy(members = memberList()) }
+            sendState()
+        } else if (roomKey != null) checkIn()
     }
 
     // ---------------- guest ----------------
@@ -899,7 +946,7 @@ internal class RoomSession(
     private fun heir() = if (holding) Member.HOST_LAST else Member.CAN_HOST
 
     private fun checkIn() {
-        send(Msg.Here(myName, heir()))
+        send(Msg.Here(myName, heir(), myCall))
         lastHere = System.currentTimeMillis()
     }
 
@@ -943,13 +990,14 @@ internal class RoomSession(
         lastSent = null
         open = s.open
         adds = s.adds
+        calls = s.calls
         askToJoin = s.ask
         requests.clear()
         dropped.clear()
         members.clear()
-        s.members.filter { it.id != me && it.id != before && it.id !in gone }.forEach { members[it.id] = Member0(it.name, now, it.heir, it.control) }
+        s.members.filter { it.id != me && it.id != before && it.id !in gone }.forEach { members[it.id] = Member0(it.name, now, it.heir, it.control, it.call, it.silenced) }
         // The last host gave the room away and is in it still.
-        if (stays && before != null) members[before] = Member0(beforeName, now, Member.CAN_HOST)
+        if (stays && before != null) members[before] = Member0(beforeName, now, Member.CAN_HOST, call = s.members.firstOrNull { it.id == before }?.call ?: Member.NO_CALL)
         // A host that only lost its connection comes back as a guest, without knocking.
         if (!left && !stays && before != null) dropped[before] = Member0(beforeName, now, Member.CAN_HOST)
         (listOfNotNull(s.track) + queueKept?.items.orEmpty() + s.next).forEach { t -> t.by?.let { added(t, it) } }
@@ -964,7 +1012,7 @@ internal class RoomSession(
         }
         queueKept = null
         queueSent = Msg.Queue()
-        update { it.copy(hosting = true, holding = false, open = open, adds = adds, requests = emptyList()) }
+        update { it.copy(hosting = true, holding = false, open = open, adds = adds, calls = calls, requests = emptyList()) }
         startHost()
         tell(telling)
         sendState()
@@ -1042,7 +1090,7 @@ internal class RoomSession(
                 }
                 update {
                     it.copy(
-                        phase = Phase.Live, hostName = msg.host, members = withMe(msg.members), open = msg.open, adds = msg.adds,
+                        phase = Phase.Live, hostName = msg.host, members = withMe(msg.members), open = msg.open, adds = msg.adds, calls = msg.calls,
                         track = msg.track, hostPrivate = msg.private,
                     )
                 }
@@ -1278,34 +1326,62 @@ internal class RoomSession(
         /** For talk: the next piece to hand on to be heard. */
         var played = 0
         val complete get() = lastSeq != null && parts.size == lastSeq!! + 1
+        /** For talk: all of it handed on, less any piece that never came. */
+        val over get() = lastSeq != null && played > lastSeq!!
         fun frames() = parts.values.flatten()
     }
 
     private val incoming = mutableMapOf<String, Incoming>()
 
+    /** Each talker's codec setup: the same for all they say, so talk whose first piece is lost is still heard. */
+    private val talkSetup = mutableMapOf<String, ByteArray>()
+
+    /** Whether [id] may talk live: the room's calls are on, and the host hasn't muted them. */
+    private fun mayTalk(id: String): Boolean {
+        val r = state.value ?: return false
+        return r.calls && r.members.none { it.id == id && it.silenced }
+    }
+
+    /** Hands on what's here of talk [clipId], in order, up to a piece still missing. */
+    private fun hearTalk(clipId: String, from: String, c: Incoming) {
+        val cfg = c.cfg ?: talkSetup[from] ?: return
+        while (true) {
+            val part = c.parts[c.played] ?: break
+            talkSink.talk(clipId, from, cfg, part, c.lastSeq == c.played)
+            c.played++
+        }
+        if (c.over) {
+            incoming.remove(clipId)
+            talking(from, false)
+            return
+        }
+        if (c.parts.isEmpty() || c.parts.lastKey() < c.played) return
+        // Later pieces are here and this one isn't. One lost used to silence the rest of the sentence.
+        val missing = c.played
+        main.launch {
+            delay(TALK_GAP_MS)
+            if (incoming[clipId] !== c || c.played != missing) return@launch
+            c.played = c.parts.higherKey(missing) ?: return@launch
+            hearTalk(clipId, from, c)
+        }
+    }
+
     private fun voiceIn(from: String, v: Msg.Voice) {
+        if (v.live && !mayTalk(from)) return
         val frames = runCatching { VoiceFrames.unpack(java.util.Base64.getDecoder().decode(v.data)) }.getOrNull() ?: return
         val clipId = "$from/${v.id}"
         if (incoming.size > 32) incoming.keys.take(incoming.size - 32).forEach(incoming::remove)
         val c = incoming.getOrPut(clipId) { Incoming(v.live) }
-        if (v.seq in c.parts) return
+        if (v.seq in c.parts || c.live && v.seq < c.played) return
         v.cfg?.let { c.cfg = runCatching { java.util.Base64.getDecoder().decode(it) }.getOrNull() }
         c.parts[v.seq] = frames
         if (v.last) c.lastSeq = v.seq
         c.ms = maxOf(c.ms, v.ms)
-        val cfg = c.cfg
-        if (c.live && cfg != null) {
-            // Talk is heard as it comes, in order.
-            while (c.parts.containsKey(c.played)) {
-                val done = c.lastSeq == c.played
-                talkSink.talk(clipId, from, cfg, c.parts.getValue(c.played), done)
-                c.played++
-            }
-        }
         if (c.live) {
-            // Talk is only heard, as it happens; it doesn't stay in the chat.
-            talking(from, !c.complete)
-            if (c.complete) incoming.remove(clipId)
+            // Talk is only heard, as it comes and in order; it doesn't stay in the chat.
+            c.cfg?.let { talkSetup[from] = it }
+            talking(from, true)
+            hearTalk(clipId, from, c)
         } else if (c.complete) {
             showClip(clipId, nameOf(from), from, c.cfg, c.frames(), c.ms, complete = true, live = false, mine = false)
         }
@@ -1343,7 +1419,7 @@ internal class RoomSession(
      * [cfg] with the first piece. Shows in this phone's chat as well.
      */
     fun sendVoice(id: String, seq: Int, cfg: ByteArray?, frames: List<ByteArray>, ms: Long, last: Boolean, live: Boolean, allFrames: List<ByteArray>, allCfg: ByteArray?) {
-        if (roomKey == null) return
+        if (roomKey == null || live && !mayTalk(me)) return
         send(Msg.Voice(id, seq, java.util.Base64.getEncoder().encodeToString(VoiceFrames.pack(frames)), last, live,
             cfg?.let { java.util.Base64.getEncoder().encodeToString(it) }, ms))
         // Only a voice note shows in the chat; talk is heard live and gone.

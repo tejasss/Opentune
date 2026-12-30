@@ -42,8 +42,17 @@ data class Member(
     val heir: Int = CANT_HOST,
     /** The host lets this one control playback, whether or not everyone may (see [Msg.State.open]). */
     val control: Boolean = false,
+    /** Whether they're in the room's call: [NO_CALL], [IN_CALL] or [CALL_MUTED]. */
+    val call: Int = NO_CALL,
+    /** The host muted this one: nothing they say live is sent, or played by anyone. */
+    val silenced: Boolean = false,
 ) {
     companion object {
+        const val NO_CALL = 0
+        const val IN_CALL = 1
+        /** In the call with their microphone muted. */
+        const val CALL_MUTED = 2
+
         /** An app from before rooms were handed over; it wouldn't know what to do. */
         const val CANT_HOST = 0
         /** Paused for themselves, so the room would go quiet: only when there's no one else. */
@@ -59,7 +68,7 @@ sealed interface Msg {
     @Serializable @SerialName("hello") data class Hello(val name: String, val heir: Int = Member.CANT_HOST) : Msg
 
     /** A guest still here. */
-    @Serializable @SerialName("here") data class Here(val name: String, val heir: Int = Member.CANT_HOST) : Msg
+    @Serializable @SerialName("here") data class Here(val name: String, val heir: Int = Member.CANT_HOST, val call: Int = Member.NO_CALL) : Msg
 
     @Serializable @SerialName("bye") data object Bye : Msg
 
@@ -81,6 +90,8 @@ sealed interface Msg {
         val open: Boolean = false,
         /** Guests may add songs to the queue. */
         val adds: Boolean = true,
+        /** The room can be talked in: the call, and holding to talk. Voice notes are chat, and always can be sent. */
+        val calls: Boolean = true,
         /** Goes up each time the room changes hands; with two hosts, the higher one is the room's (see [outranks]). */
         val term: Int = 0,
         /** The host's place in line when it took over, which settles two taking over at once. */

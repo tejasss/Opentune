@@ -61,6 +61,8 @@ object Together {
         val open: Boolean = false,
         /** Guests may add songs to the queue. */
         val adds: Boolean = true,
+        /** The room can be talked in (see [Msg.State.calls]). */
+        val calls: Boolean = true,
         val chat: List<ChatLine> = emptyList(),
         val track: Track? = null,
         val hostPrivate: Boolean = false,
