@@ -279,9 +279,9 @@ class VoiceRecorder(
  * Plays AAC voice clips: live talk as its pieces arrive ([talk]), each clip
  * on its own track so several people talking at once are heard together,
  * and saved notes from the chat ([play]), one after another. The music
- * ducks under them, unless it's [dimmed] already, for a call.
+ * ducks under notes; under talk, [Together] turns it down.
  */
-class VoicePlayer(context: Context, private val dimmed: () -> Boolean = { false }) {
+class VoicePlayer(context: Context) {
     private class Job(
         val id: String,
         val cfg: ByteArray,
@@ -357,8 +357,7 @@ class VoicePlayer(context: Context, private val dimmed: () -> Boolean = { false 
     }
 
     private fun decode(job: Job, live: Boolean = false) {
-        val duck = !(live && dimmed())
-        if (duck) focus.take()
+        if (!live) focus.take()
         val format = MediaFormat.createAudioFormat(MIME, RATE, 1).apply { setByteBuffer("csd-0", ByteBuffer.wrap(job.cfg)) }
         val codec = MediaCodec.createDecoderByType(MIME).apply { configure(format, null, null, 0); start() }
         val track = AudioTrack.Builder()
@@ -418,7 +417,7 @@ class VoicePlayer(context: Context, private val dimmed: () -> Boolean = { false 
             track.release()
             runCatching { codec.stop() }
             codec.release()
-            if (duck) focus.drop()
+            if (!live) focus.drop()
         }
     }
 }

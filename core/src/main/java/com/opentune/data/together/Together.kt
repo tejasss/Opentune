@@ -4,19 +4,24 @@ import android.content.Context
 import androidx.core.content.edit
 import com.opentune.data.model.Song
 import com.opentune.playback.PlayerConnection
+import com.opentune.playback.dsp.PrecisionAudioSink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -151,7 +156,7 @@ object Together {
 
     // ---- voice ----
 
-    private val voicePlayer by lazy { appContext?.let { VoicePlayer(it, dimmed = { _inCall.value }).apply { onPlaying = { id -> _playingClip.value = id } } } }
+    private val voicePlayer by lazy { appContext?.let { VoicePlayer(it).apply { onPlaying = { id -> _playingClip.value = id } } } }
     private val _playingClip = MutableStateFlow<String?>(null)
     /** The voice clip being heard now, by its chat id. */
     val playingClip: StateFlow<String?> = _playingClip.asStateFlow()
@@ -184,7 +189,7 @@ object Together {
         var seq = 0
         val all = mutableListOf<ByteArray>()
         var cfg: ByteArray? = null
-        val r = VoiceRecorder(context, if (live) 30_000 else 60_000, live = live) { pieceCfg, frames, ms, last ->
+        val r = VoiceRecorder(context, if (live) 30_000 else 60_000, duck = !live, live = live) { pieceCfg, frames, ms, last ->
             main.launch {
                 if (pieceCfg != null) cfg = pieceCfg
                 // Talk is heard and gone; only a note keeps every frame, to show in the chat.
@@ -256,27 +261,34 @@ object Together {
         }
     }
 
-    private var dimming: Job? = null
+    private var dimmer: Job? = null
 
     /**
-     * The music turned down for the whole of the call, and back up after it: never paused, and
-     * at one level, where ducking under each sentence had it going up and down throughout.
+     * Turns the music down while someone talks, this phone or anyone heard on it, and back up
+     * once it's quiet: never paused. It waits [DIM_HOLD_MS] before coming back, so it doesn't
+     * go up and down between sentences.
      */
-    private fun dim(on: Boolean) {
-        dimming?.cancel()
-        dimming = main.launch {
-            val from = com.opentune.playback.dsp.DspAudioProcessor.talkGain
-            val to = if (on) CALL_GAIN else 1f
-            for (i in 1..DIM_STEPS) {
-                com.opentune.playback.dsp.DspAudioProcessor.talkGain = from + (to - from) * i / DIM_STEPS
-                delay(20)
+    private suspend fun dimUnderTalk() =
+        combine(_room.map { it?.talking?.isNotEmpty() == true }, _speaking, _talkMuted) { others, me, muted -> me || others && !muted }
+            .distinctUntilChanged()
+            .collectLatest { talk ->
+                val from = PrecisionAudioSink.talkGain
+                val to = if (talk) TALK_GAIN else 1f
+                if (from == to) return@collectLatest
+                if (!talk) delay(DIM_HOLD_MS)
+                val steps = ((if (talk) DIM_DOWN_MS else DIM_UP_MS) / DIM_STEP_MS).toInt()
+                for (i in 1..steps) {
+                    PrecisionAudioSink.talkGain = if (i == steps) to else from + (to - from) * i / steps
+                    delay(DIM_STEP_MS)
+                }
             }
-        }
-    }
 
-    /** The music's level in a call: about 10 dB down, still there but well under a voice. */
-    private const val CALL_GAIN = 0.3f
-    private const val DIM_STEPS = 25
+    /** The music's level under talk: about 10 dB down, still there but well under a voice. */
+    private const val TALK_GAIN = 0.3f
+    private const val DIM_HOLD_MS = 1_000L
+    private const val DIM_DOWN_MS = 200L
+    private const val DIM_UP_MS = 700L
+    private const val DIM_STEP_MS = 20L
 
     /**
      * Joins the call. Each stretch of speech goes out as live talk, so
@@ -307,7 +319,6 @@ object Together {
         recorder = r
         _inCall.value = true
         applyMute()
-        dim(true)
         return true
     }
 
@@ -321,7 +332,6 @@ object Together {
         _inCall.value = false
         _speaking.value = false
         applyMute()
-        dim(false)
         recorder?.stop()
         recorder = null
     }
@@ -406,6 +416,7 @@ object Together {
                 if (_room.value?.phase == Phase.Live) Channels.visited(code, n)
             }).also { it.start() }
         rules = main.launch { followRules() }
+        if (dimmer == null) dimmer = main.launch { dimUnderTalk() }
     }
 
     /** Leaves the room. A room this phone hosts goes on with someone else hosting, if there's anyone. */

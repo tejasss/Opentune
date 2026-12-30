@@ -58,6 +58,26 @@ class PrecisionAudioSink(
     private var awaitingAnchor = true
     private var skippedUs = 0L
 
+    /** The volume the player asked for, and the [talkGain] it was last passed on with. */
+    private var volume = 1f
+    private var dimmedTo = 1f
+
+    override fun setVolume(volume: Float) {
+        this.volume = volume
+        dimmedTo = talkGain
+        super.setVolume(volume * dimmedTo)
+    }
+
+    /** Takes up a change of [talkGain], on the player's own thread, which comes by here all the time it plays. */
+    private fun followTalk() {
+        if (talkGain != dimmedTo) setVolume(volume)
+    }
+
+    override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
+        followTalk()
+        return super.getCurrentPositionUs(sourceEnded)
+    }
+
     /** Whether this format comes through here: linear PCM in an encoding [decode] reads. */
     private fun readable(format: Format) =
         MimeTypes.AUDIO_RAW == format.sampleMimeType && format.pcmEncoding in READABLE
@@ -125,6 +145,7 @@ class PrecisionAudioSink(
      * the real sink was handed a different buffer, and the player stopped with an error.
      */
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        followTalk()
         if (!precise) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         // What was made last time goes first; new input waits until it has.
         pending?.let { p ->
@@ -175,7 +196,7 @@ class PrecisionAudioSink(
         // A bass swap under way needs the effects, whatever else is on: skipped with them, no
         // mix traded the bass over unless an equalizer happened to be on.
         inputEncoding == outputEncoding && dsp.params.isNeutral && dsp.bassIdle &&
-                DspAudioProcessor.volumeGain >= 0.999f && !DspAudioProcessor.silenced
+                DspAudioProcessor.masterGain >= 0.999f && !DspAudioProcessor.silenced
 
     /** [input], all of it, through the effects and into [out], in the output's encoding. */
     private fun process(input: ByteBuffer): ByteBuffer {
@@ -297,6 +318,13 @@ class PrecisionAudioSink(
         if (buffer.capacity() >= bytes) buffer.apply { clear() } else ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
 
     companion object {
+        /**
+         * The music's level while someone talks in a listening room; 1 the rest of the time. It
+         * goes on the output's volume, on top of the player's own, so it's heard at once: done
+         * to the samples it came the better part of a second late, after the first words.
+         */
+        @Volatile var talkGain = 1f
+
         private val READABLE = setOf(C.ENCODING_PCM_8BIT, C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT)
 
         internal fun bytesPerSample(encoding: Int) = when (encoding) {
