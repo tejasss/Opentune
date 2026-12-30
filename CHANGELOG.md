@@ -10,6 +10,8 @@ wrote one (`scripts/gen-changelog-notes.sh`), then moves it into that version's 
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-30
+
 - Listen together sounds better: every phone plays its own stream, untouched.
 - Hosts can let one person control playback, make someone else host, manage the queue and stop
   guests adding songs.
